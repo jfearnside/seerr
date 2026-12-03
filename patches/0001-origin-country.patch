@@ -1,4 +1,4 @@
-From 19162b8747db8e3933383df8d9111699a07cc0eb Mon Sep 17 00:00:00 2001
+From 8af47dbfb5d259fa7dd5b8d76c41e3de4edbc851 Mon Sep 17 00:00:00 2001
 From: John Fearnside <29286841+jfearnside@users.noreply.github.com>
 Date: Wed, 2 Dec 2026 18:01:45 -0700
 Subject: [PATCH] feat(discover): add country of origin filter
@@ -9,14 +9,45 @@ with_origin_country (pipe-separated, OR).
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
+ seerr-api.yml                                 | 12 ++++
  server/api/themoviedb/index.ts                |  6 ++
  server/routes/discover.ts                     |  7 +++
  .../Discover/FilterSlideover/index.tsx        | 14 +++++
  src/components/Discover/constants.ts          |  5 ++
  src/components/Selector/index.tsx             | 57 +++++++++++++++++++
  src/i18n/locale/en.json                       |  2 +
- 6 files changed, 91 insertions(+)
+ 7 files changed, 103 insertions(+)
 
+diff --git a/seerr-api.yml b/seerr-api.yml
+index 24b825c7..cd6119fc 100644
+--- a/seerr-api.yml
++++ b/seerr-api.yml
+@@ -5756,6 +5756,12 @@ paths:
+             type: string
+             example: US
+           description: Country code for the certification system (e.g., US, GB, CA)
++        - in: query
++          name: originCountry
++          schema:
++            type: string
++            example: GB|IE
++          description: ISO 3166-1 country codes of origin, separated by | (any match)
+         - in: query
+           name: certificationMode
+           schema:
+@@ -6087,6 +6093,12 @@ paths:
+             type: string
+             example: US
+           description: Country code for the certification system (e.g., US, GB, CA)
++        - in: query
++          name: originCountry
++          schema:
++            type: string
++            example: GB|IE
++          description: ISO 3166-1 country codes of origin, separated by | (any match)
+         - in: query
+           name: certificationMode
+           schema:
 diff --git a/server/api/themoviedb/index.ts b/server/api/themoviedb/index.ts
 index 4693b3e8..eaa2ea9b 100644
 --- a/server/api/themoviedb/index.ts
