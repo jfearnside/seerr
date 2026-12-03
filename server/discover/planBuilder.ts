@@ -82,8 +82,13 @@ export function buildDiscoverPlan(
   // exclude can be applied as a post-filter. Include uses the native param.
   if (dim(filter.language).include?.length)
     discoverOptions.originalLanguage = filter.language!.include!.join('|');
-  if (dim(filter.language).exclude?.length)
+  if (dim(filter.language).exclude?.length) {
     postFilter.excludeLanguages = filter.language!.exclude;
+    // Excluding means "any language except these", so the server/user
+    // default original language must not also narrow the results.
+    if (!dim(filter.language).include?.length)
+      discoverOptions.originalLanguage = 'all';
+  }
 
   // Country — origin_country is absent from the movie list response but
   // present on TV. Excluding a movie country therefore has to be done by

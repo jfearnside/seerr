@@ -130,10 +130,12 @@ discoverRoutes.get('/movies', async (req, res, next) => {
       );
     }
     if (filter.language.exclude) {
-      filter.language.exclude = resolveServerLanguage(
-        filter.language.exclude,
-        req.user
+      // "server"/"all" are include-side placeholders; excluding the default
+      // language by accident empties the results, so ignore them here.
+      const exclude = filter.language.exclude.filter(
+        (code) => code !== 'server' && code !== 'all'
       );
+      filter.language.exclude = exclude.length ? exclude : undefined;
     }
 
     // Country codes are only needed when the request actually filters by
@@ -456,10 +458,12 @@ discoverRoutes.get('/tv', async (req, res, next) => {
       );
     }
     if (filter.language.exclude) {
-      filter.language.exclude = resolveServerLanguage(
-        filter.language.exclude,
-        req.user
+      // "server"/"all" are include-side placeholders; excluding the default
+      // language by accident empties the results, so ignore them here.
+      const exclude = filter.language.exclude.filter(
+        (code) => code !== 'server' && code !== 'all'
       );
+      filter.language.exclude = exclude.length ? exclude : undefined;
     }
 
     // Country codes are only needed when the request actually filters by

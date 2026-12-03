@@ -182,7 +182,16 @@ const FilterSlideover = ({
     setLocal: (v: boolean) => void
   ) => {
     setLocal(next);
-    const includeVal = currentFilters[section.include];
+    // The language selector's "Default"/"All" placeholders are not real
+    // values; never carry them across into an exclude list.
+    const rawInclude = currentFilters[section.include];
+    const includeVal =
+      section.include === 'language'
+        ? rawInclude
+            ?.split('|')
+            .filter((v) => v !== 'server' && v !== 'all')
+            .join('|') || undefined
+        : rawInclude;
     const excludeVal = currentFilters[section.exclude];
     if (next) {
       batchUpdateQueryParams({
@@ -428,7 +437,9 @@ const FilterSlideover = ({
                 : currentFilters.language
             }
             serverValue={currentSettings.originalLanguage}
-            isUserSettings
+            // In exclude mode there is no "server default" to fall back to:
+            // an empty selection means nothing is excluded.
+            isUserSettings={!languageExclude}
             setFieldValue={(_key, value) => {
               updateQueryParams(
                 languageExclude ? 'excludeLanguages' : 'language',

@@ -155,11 +155,16 @@ const useDiscover = <
   }
 
   const isEmpty = !isLoadingInitialData && titles?.length === 0;
+  const lastPage = data?.[data.length - 1];
   const isReachingEnd =
     isEmpty ||
-    (!!data && (data[data?.length - 1]?.results.length ?? 0) < 20) ||
-    (!!data && (data[data?.length - 1]?.totalResults ?? 0) <= size * 20) ||
-    (!!data && (data[data?.length - 1]?.totalResults ?? 0) < 41);
+    // Post-filtered pages can be short without being the last page, so only
+    // the page count says when an estimated listing has ended.
+    (lastPage?.paginationIsEstimate
+      ? lastPage.page >= lastPage.totalPages
+      : (!!data && (lastPage?.results.length ?? 0) < 20) ||
+        (!!data && (lastPage?.totalResults ?? 0) <= size * 20) ||
+        (!!data && (lastPage?.totalResults ?? 0) < 41));
 
   useEffect(() => {
     if (error && titles.length) {
