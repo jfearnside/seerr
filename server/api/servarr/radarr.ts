@@ -15,6 +15,19 @@ export interface RadarrMovieOptions {
   searchNow?: boolean;
 }
 
+export interface RadarrCalendarMovie {
+  id: number;
+  title: string;
+  tmdbId: number;
+  year: number;
+  hasFile: boolean;
+  monitored: boolean;
+  inCinemas?: string;
+  digitalRelease?: string;
+  physicalRelease?: string;
+  images: { coverType: string; url?: string; remoteUrl?: string }[];
+}
+
 export interface RadarrMovie {
   id: number;
   title: string;
@@ -271,6 +284,23 @@ class RadarrAPI extends ServarrBase<{ movieId: number }> {
       throw new Error('Failed to add movie to Radarr', { cause: e });
     }
   };
+
+  public async getCalendar(
+    start: string,
+    end: string
+  ): Promise<RadarrCalendarMovie[]> {
+    try {
+      return await this.get<RadarrCalendarMovie[]>(
+        '/calendar',
+        { params: { start, end, unmonitored: false } },
+        300
+      );
+    } catch (e) {
+      throw new Error(`[Radarr] Failed to retrieve calendar: ${e.message}`, {
+        cause: e,
+      });
+    }
+  }
 
   public async searchMovie(movieId: number): Promise<void> {
     logger.info('Executing movie search command', {

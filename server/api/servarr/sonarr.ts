@@ -89,6 +89,24 @@ export interface SonarrSeries {
   };
 }
 
+export interface SonarrCalendarEpisode {
+  id: number;
+  seriesId: number;
+  seasonNumber: number;
+  episodeNumber: number;
+  title: string;
+  airDateUtc?: string;
+  hasFile: boolean;
+  monitored: boolean;
+  series?: {
+    title: string;
+    tvdbId: number;
+    tmdbId?: number;
+    network?: string;
+    images: { coverType: string; url?: string; remoteUrl?: string }[];
+  };
+}
+
 export interface AddSeriesOptions {
   tvdbid: number;
   title: string;
@@ -386,6 +404,23 @@ class SonarrAPI extends ServarrBase<{
         seriesId,
       });
       throw new Error('Failed to get episodes', { cause: e });
+    }
+  }
+
+  public async getCalendar(
+    start: string,
+    end: string
+  ): Promise<SonarrCalendarEpisode[]> {
+    try {
+      return await this.get<SonarrCalendarEpisode[]>(
+        '/calendar',
+        { params: { start, end, includeSeries: true, unmonitored: false } },
+        300
+      );
+    } catch (e) {
+      throw new Error(`[Sonarr] Failed to retrieve calendar: ${e.message}`, {
+        cause: e,
+      });
     }
   }
 

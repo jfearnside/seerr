@@ -1,6 +1,9 @@
 import Header from '@app/components/Common/Header';
 import ListView from '@app/components/Common/ListView';
 import PageTitle from '@app/components/Common/PageTitle';
+import RelatedFilters, {
+  useRelatedFilters,
+} from '@app/components/RelatedFilters';
 import useDiscover from '@app/hooks/useDiscover';
 import ErrorPage from '@app/pages/_error';
 import defineMessages from '@app/utils/defineMessages';
@@ -19,6 +22,7 @@ const TvSimilar = () => {
   const router = useRouter();
   const intl = useIntl();
   const { data: tvData } = useSWR<TvDetails>(`/api/v1/tv/${router.query.tvId}`);
+  const { filters, setFilters, queryOptions } = useRelatedFilters();
   const {
     isLoadingInitialData,
     isEmpty,
@@ -27,7 +31,10 @@ const TvSimilar = () => {
     titles,
     fetchMore,
     error,
-  } = useDiscover<TvResult>(`/api/v1/tv/${router.query.tvId}/similar`);
+  } = useDiscover<TvResult>(
+    `/api/v1/tv/${router.query.tvId}/similar`,
+    queryOptions
+  );
 
   if (error) {
     return <ErrorPage statusCode={500} />;
@@ -47,6 +54,7 @@ const TvSimilar = () => {
           {intl.formatMessage(messages.similar)}
         </Header>
       </div>
+      <RelatedFilters filters={filters} setFilters={setFilters} />
       <ListView
         items={titles}
         isEmpty={isEmpty}

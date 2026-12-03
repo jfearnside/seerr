@@ -1,6 +1,9 @@
 import Header from '@app/components/Common/Header';
 import ListView from '@app/components/Common/ListView';
 import PageTitle from '@app/components/Common/PageTitle';
+import RelatedFilters, {
+  useRelatedFilters,
+} from '@app/components/RelatedFilters';
 import useDiscover from '@app/hooks/useDiscover';
 import ErrorPage from '@app/pages/_error';
 import defineMessages from '@app/utils/defineMessages';
@@ -21,6 +24,7 @@ const MovieRecommendations = () => {
   const { data: movieData } = useSWR<MovieDetails>(
     `/api/v1/movie/${router.query.movieId}`
   );
+  const { filters, setFilters, queryOptions } = useRelatedFilters();
   const {
     isLoadingInitialData,
     isEmpty,
@@ -30,7 +34,8 @@ const MovieRecommendations = () => {
     fetchMore,
     error,
   } = useDiscover<MovieResult>(
-    `/api/v1/movie/${router.query.movieId}/recommendations`
+    `/api/v1/movie/${router.query.movieId}/recommendations`,
+    queryOptions
   );
 
   if (error) {
@@ -53,6 +58,7 @@ const MovieRecommendations = () => {
           {intl.formatMessage(messages.recommendations)}
         </Header>
       </div>
+      <RelatedFilters filters={filters} setFilters={setFilters} />
       <ListView
         items={titles}
         isEmpty={isEmpty}
