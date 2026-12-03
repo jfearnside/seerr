@@ -159,6 +159,9 @@ const FilterSlideover = ({
   const [languageExclude, setLanguageExclude] = useState(
     !!currentFilters.excludeLanguages
   );
+  const [providerExclude, setProviderExclude] = useState(
+    !!currentFilters.excludeWatchProviders
+  );
   const [countryExclude, setCountryExclude] = useState(
     !!currentFilters.excludeCountries
   );
@@ -174,6 +177,7 @@ const FilterSlideover = ({
     setKeywordExclude(!!currentFilters.excludeKeywords);
     setLanguageExclude(!!currentFilters.excludeLanguages);
     setCountryExclude(!!currentFilters.excludeCountries);
+    setProviderExclude(!!currentFilters.excludeWatchProviders);
   }, [currentFilters]);
 
   const dateGte =
@@ -627,26 +631,43 @@ const FilterSlideover = ({
           </div>
         </div>
         <div>
-          <span className="mb-1.5 text-lg font-semibold">
-            {intl.formatMessage(messages.streamingservices)}
-          </span>
+          <FilterSectionHeading
+            title={intl.formatMessage(messages.streamingservices)}
+            dimension="watchProviders"
+            type={type}
+            excludeMode={providerExclude}
+            onToggleExclude={(next) =>
+              toggleSection(
+                { include: 'watchProviders', exclude: 'excludeWatchProviders' },
+                next,
+                setProviderExclude
+              )
+            }
+          />
           <WatchProviderSelector
             type={type}
             region={currentFilters.watchRegion}
             activeProviders={
-              currentFilters.watchProviders?.split('|').map((v) => Number(v)) ??
-              []
+              (providerExclude
+                ? currentFilters.excludeWatchProviders
+                : currentFilters.watchProviders
+              )
+                ?.split('|')
+                .map((v) => Number(v)) ?? []
             }
             onChange={(region, providers) => {
+              const key = providerExclude
+                ? 'excludeWatchProviders'
+                : 'watchProviders';
               if (providers.length) {
                 batchUpdateQueryParams({
                   watchRegion: region,
-                  watchProviders: providers.join('|'),
+                  [key]: providers.join('|'),
                 });
               } else {
                 batchUpdateQueryParams({
                   watchRegion: undefined,
-                  watchProviders: undefined,
+                  [key]: undefined,
                 });
               }
             }}

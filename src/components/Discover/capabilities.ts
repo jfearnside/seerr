@@ -27,12 +27,7 @@ export const FILTER_CAPABILITIES: {
     genres: { include: true, exclude: true }, // TMDB: with_genres + without_genres
     keywords: { include: true, exclude: true }, // TMDB: with_keywords + without_keywords
     studio: { include: true, exclude: true }, // TMDB: with_companies + without_companies
-    watchProviders: {
-      include: true,
-      // TMDB exposes without_watch_providers, but discover only surfaces the
-      // include direction ("where can I watch this"). No toggle is rendered.
-      exclude: false,
-    },
+    watchProviders: { include: true, exclude: true }, // TMDB: with_watch_providers + without_watch_providers
     language: { include: true, exclude: true }, // post-filtered on original_language
     country: {
       include: true, // TMDB: with_origin_country
@@ -49,10 +44,7 @@ export const FILTER_CAPABILITIES: {
     keywords: { include: true, exclude: true },
     // TV has no studio dimension — the section is hidden entirely.
     studio: { include: false, exclude: false },
-    watchProviders: {
-      include: true,
-      exclude: false,
-    },
+    watchProviders: { include: true, exclude: true },
     language: { include: true, exclude: true },
     country: {
       include: true, // TMDB: with_origin_country

@@ -73,10 +73,12 @@ export function buildDiscoverPlan(
       movieOptions.excludeStudio = filter.studio!.exclude!.join(',');
   }
 
-  // Watch providers — TMDB filters natively via with_watch_providers
-  // (exclude is technically possible via without_watch_providers but not
-  // surfaced in the UI — see FILTER_CAPABILITIES).
+  // Watch providers — TMDB filters natively via with_watch_providers /
+  // without_watch_providers (both need watch_region, passed separately).
   discoverOptions.watchProviders = join(dim(filter.watchProviders).include);
+  if (dim(filter.watchProviders).exclude?.length)
+    discoverOptions.excludeWatchProviders =
+      filter.watchProviders!.exclude!.join('|');
 
   // Language — original_language is on both movie and TV list responses, so
   // exclude can be applied as a post-filter. Include uses the native param.

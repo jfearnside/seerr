@@ -262,9 +262,10 @@ export const countActiveFilters = (filterValues: FilterOptions): number => {
     delete clonedFilters.withRuntimeLte;
   }
 
-  if (clonedFilters.watchProviders) {
+  if (clonedFilters.watchProviders || clonedFilters.excludeWatchProviders) {
     totalCount += 1;
     delete clonedFilters.watchProviders;
+    delete clonedFilters.excludeWatchProviders;
     delete clonedFilters.watchRegion;
   }
 
