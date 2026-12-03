@@ -1,0 +1,65 @@
+From 6c9884b091145986a14a4dc063495e8e3bf205b5 Mon Sep 17 00:00:00 2001
+From: John Fearnside <29286841+jfearnside@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 18:46:01 -0700
+Subject: [PATCH 2/3] feat(discover): raise vote count filter ceiling to 10,000
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/components/Discover/FilterSlideover/index.tsx | 14 ++++++++++----
+ 1 file changed, 10 insertions(+), 4 deletions(-)
+
+diff --git a/src/components/Discover/FilterSlideover/index.tsx b/src/components/Discover/FilterSlideover/index.tsx
+index d3d18a20..8cf89641 100644
+--- a/src/components/Discover/FilterSlideover/index.tsx
++++ b/src/components/Discover/FilterSlideover/index.tsx
+@@ -54,6 +54,10 @@ const messages = defineMessages('components.Discover.FilterSlideover', {
+   certification: 'Content Rating',
+ });
+ 
++// TMDB vote counts run into the tens of thousands for well-known titles;
++// a high ceiling lets the minimum be used to skip obscure, barely-rated ones.
++const VOTE_COUNT_MAX = 10000;
++
+ type FilterSlideoverProps = {
+   show: boolean;
+   onClose: () => void;
+@@ -526,7 +530,7 @@ const FilterSlideover = ({
+           <div className="relative z-0">
+             <MultiRangeSlider
+               min={0}
+-              max={1000}
++              max={VOTE_COUNT_MAX}
+               defaultMaxValue={
+                 currentFilters.voteCountLte
+                   ? Number(currentFilters.voteCountLte)
+@@ -540,7 +544,8 @@ const FilterSlideover = ({
+               onUpdateMin={(min) => {
+                 updateQueryParams(
+                   'voteCountGte',
+-                  min !== 0 && Number(currentFilters.voteCountLte) !== 1000
++                  min !== 0 &&
++                    Number(currentFilters.voteCountLte) !== VOTE_COUNT_MAX
+                     ? min.toString()
+                     : undefined
+                 );
+@@ -548,14 +553,15 @@ const FilterSlideover = ({
+               onUpdateMax={(max) => {
+                 updateQueryParams(
+                   'voteCountLte',
+-                  max !== 1000 && Number(currentFilters.voteCountGte) !== 0
++                  max !== VOTE_COUNT_MAX &&
++                    Number(currentFilters.voteCountGte) !== 0
+                     ? max.toString()
+                     : undefined
+                 );
+               }}
+               subText={intl.formatMessage(messages.voteCount, {
+                 minValue: currentFilters.voteCountGte ?? 0,
+-                maxValue: currentFilters.voteCountLte ?? 1000,
++                maxValue: currentFilters.voteCountLte ?? VOTE_COUNT_MAX,
+               })}
+             />
+           </div>
+-- 
+2.54.0 (Apple Git-157)
+

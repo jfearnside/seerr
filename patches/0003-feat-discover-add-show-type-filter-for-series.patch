@@ -1,0 +1,371 @@
+From 3ca50e674e633be789a28bc7aa2c6334052cb532 Mon Sep 17 00:00:00 2001
+From: John Fearnside <29286841+jfearnside@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 18:47:14 -0700
+Subject: [PATCH 3/3] feat(discover): add show type filter for series
+
+Adds a Show Type include/exclude filter to Discover TV (Scripted,
+Miniseries, Documentary, Reality, Talk Show, News, Video), backed by
+TMDB's with_type. Exclusion uses the complement of the excluded types,
+the same approach as the status filter.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ seerr-api.yml                                 | 12 +++++
+ server/api/themoviedb/index.ts                |  3 ++
+ server/discover/planBuilder.ts                | 18 +++++++
+ server/discover/types.ts                      |  2 +
+ .../Discover/FilterSlideover/index.tsx        | 37 +++++++++++++
+ src/components/Discover/capabilities.ts       |  6 +++
+ src/components/Discover/constants.ts          |  8 +++
+ src/components/Selector/index.tsx             | 52 +++++++++++++++++++
+ src/i18n/locale/en.json                       |  9 ++++
+ 9 files changed, 147 insertions(+)
+
+diff --git a/seerr-api.yml b/seerr-api.yml
+index 00972083..af6be0f6 100644
+--- a/seerr-api.yml
++++ b/seerr-api.yml
+@@ -6174,6 +6174,18 @@ paths:
+             type: string
+             example: '2,3'
+           description: Comma-separated status IDs to exclude
++        - in: query
++          name: showType
++          schema:
++            type: string
++            example: '2|4'
++          description: TV types to include (0 Documentary, 1 News, 2 Miniseries, 3 Reality, 4 Scripted, 5 Talk Show, 6 Video)
++        - in: query
++          name: excludeShowType
++          schema:
++            type: string
++            example: '3|5'
++          description: TV types to exclude (same IDs as showType)
+       responses:
+         '200':
+           description: Results
+diff --git a/server/api/themoviedb/index.ts b/server/api/themoviedb/index.ts
+index b7822104..c670eee4 100644
+--- a/server/api/themoviedb/index.ts
++++ b/server/api/themoviedb/index.ts
+@@ -137,6 +137,7 @@ interface DiscoverTvOptions {
+   watchRegion?: string;
+   watchProviders?: string;
+   withStatus?: string; // Returning Series: 0 Planned: 1 In Production: 2 Ended: 3 Cancelled: 4 Pilot: 5
++  withType?: string; // Documentary: 0 News: 1 Miniseries: 2 Reality: 3 Scripted: 4 Talk Show: 5 Video: 6
+   certification?: string;
+   certificationGte?: string;
+   certificationLte?: string;
+@@ -803,6 +804,7 @@ class TheMovieDb extends ExternalAPI implements TvShowProvider {
+     watchProviders,
+     watchRegion,
+     withStatus,
++    withType,
+     certification,
+     certificationGte,
+     certificationLte,
+@@ -858,6 +860,7 @@ class TheMovieDb extends ExternalAPI implements TvShowProvider {
+           with_watch_providers: watchProviders,
+           watch_region: watchRegion,
+           with_status: withStatus,
++          with_type: withType,
+           certification: certification,
+           'certification.gte': certificationGte,
+           'certification.lte': certificationLte,
+diff --git a/server/discover/planBuilder.ts b/server/discover/planBuilder.ts
+index fc87a499..0bf11e9d 100644
+--- a/server/discover/planBuilder.ts
++++ b/server/discover/planBuilder.ts
+@@ -12,6 +12,10 @@ const PAGE_SIZE = 20;
+ 
+ const ALL_TV_STATUS = ['0', '1', '2', '3', '4', '5'];
+ 
++// TMDB TV types: Documentary 0, News 1, Miniseries 2, Reality 3,
++// Scripted 4, Talk Show 5, Video 6.
++const ALL_TV_TYPES = ['0', '1', '2', '3', '4', '5', '6'];
++
+ /** Normalise a date string to YYYY-MM-DD as TMDB expects. */
+ const normalizeDate = (d?: string): string | undefined =>
+   d ? new Date(d).toISOString().split('T')[0] : undefined;
+@@ -117,6 +121,20 @@ export function buildDiscoverPlan(
+     }
+   }
+ 
++  // TV show type — no without_type param, so exclude by asking for the
++  // complement of the excluded values via with_type.
++  if (mediaType === 'tv') {
++    const tvOptions = discoverOptions as TmdbDiscoverTvParams;
++    if (dim(filter.showType).exclude?.length) {
++      tvOptions.withType = buildComplement(
++        ALL_TV_TYPES,
++        filter.showType!.exclude!
++      );
++    } else if (dim(filter.showType).include?.length) {
++      tvOptions.withType = filter.showType!.include!.join('|');
++    }
++  }
++
+   // ── Ranges ──
+   if (mediaType === 'movie' && filter.primaryReleaseDate) {
+     const movieOptions = discoverOptions as TmdbDiscoverMovieParams;
+diff --git a/server/discover/types.ts b/server/discover/types.ts
+index 6c20262c..e78fe8cd 100644
+--- a/server/discover/types.ts
++++ b/server/discover/types.ts
+@@ -37,6 +37,7 @@ export const DISCOVER_DIMENSIONS = {
+   language: { includeKey: 'language', excludeKey: 'excludeLanguages' },
+   country: { includeKey: 'country', excludeKey: 'excludeCountries' },
+   status: { includeKey: 'status', excludeKey: 'excludeStatus' },
++  showType: { includeKey: 'showType', excludeKey: 'excludeShowType' },
+ } as const satisfies Record<string, DimensionKeys>;
+ 
+ /** Structured dimension key — derived from the registry. */
+@@ -124,6 +125,7 @@ export interface TmdbDiscoverTvParams {
+   watchProviders?: string;
+   excludeWatchProviders?: string;
+   withStatus?: string;
++  withType?: string;
+   certification?: string;
+   certificationGte?: string;
+   certificationLte?: string;
+diff --git a/src/components/Discover/FilterSlideover/index.tsx b/src/components/Discover/FilterSlideover/index.tsx
+index 8cf89641..0981cb2f 100644
+--- a/src/components/Discover/FilterSlideover/index.tsx
++++ b/src/components/Discover/FilterSlideover/index.tsx
+@@ -11,6 +11,7 @@ import {
+   CountrySelector,
+   GenreSelector,
+   KeywordSelector,
++  ShowTypeSelector,
+   StatusSelector,
+   USCertificationSelector,
+   WatchProviderSelector,
+@@ -51,6 +52,7 @@ const messages = defineMessages('components.Discover.FilterSlideover', {
+   streamingservices: 'Streaming Services',
+   voteCount: 'Number of votes between {minValue} and {maxValue}',
+   status: 'Status',
++  showType: 'Show Type',
+   certification: 'Content Rating',
+ });
+ 
+@@ -136,6 +138,9 @@ const FilterSlideover = ({
+   const [statusExclude, setStatusExclude] = useState(
+     !!currentFilters.excludeStatus
+   );
++  const [showTypeExclude, setShowTypeExclude] = useState(
++    !!currentFilters.excludeShowType
++  );
+   const [keywordExclude, setKeywordExclude] = useState(
+     !!currentFilters.excludeKeywords
+   );
+@@ -153,6 +158,7 @@ const FilterSlideover = ({
+     setStudioExclude(!!currentFilters.excludeStudio);
+     setGenreExclude(!!currentFilters.excludeGenres);
+     setStatusExclude(!!currentFilters.excludeStatus);
++    setShowTypeExclude(!!currentFilters.excludeShowType);
+     setKeywordExclude(!!currentFilters.excludeKeywords);
+     setLanguageExclude(!!currentFilters.excludeLanguages);
+     setCountryExclude(!!currentFilters.excludeCountries);
+@@ -341,6 +347,37 @@ const FilterSlideover = ({
+             />
+           </div>
+         )}
++        {type === 'tv' && (
++          <div>
++            <FilterSectionHeading
++              title={intl.formatMessage(messages.showType)}
++              dimension="showType"
++              type={type}
++              excludeMode={showTypeExclude}
++              onToggleExclude={(next) =>
++                toggleSection(
++                  { include: 'showType', exclude: 'excludeShowType' },
++                  next,
++                  setShowTypeExclude
++                )
++              }
++            />
++            <ShowTypeSelector
++              defaultValue={
++                showTypeExclude
++                  ? currentFilters.excludeShowType
++                  : currentFilters.showType
++              }
++              isMulti
++              onChange={(value) => {
++                updateQueryParams(
++                  showTypeExclude ? 'excludeShowType' : 'showType',
++                  value?.map((v) => v.value).join('|')
++                );
++              }}
++            />
++          </div>
++        )}
+         <div>
+           <FilterSectionHeading
+             title={intl.formatMessage(messages.keywords)}
+diff --git a/src/components/Discover/capabilities.ts b/src/components/Discover/capabilities.ts
+index 983929be..05289d1e 100644
+--- a/src/components/Discover/capabilities.ts
++++ b/src/components/Discover/capabilities.ts
+@@ -41,6 +41,8 @@ export const FILTER_CAPABILITIES: {
+     // Movies have no status field on the TMDB discover endpoint — the section
+     // is hidden entirely (both flags false).
+     status: { include: false, exclude: false },
++    // Show type is a TV-only field.
++    showType: { include: false, exclude: false },
+   },
+   tv: {
+     genres: { include: true, exclude: true },
+@@ -60,5 +62,9 @@ export const FILTER_CAPABILITIES: {
+       include: true, // TMDB: with_status
+       exclude: true, // no without_status; excluded via complement query
+     },
++    showType: {
++      include: true, // TMDB: with_type
++      exclude: true, // no without_type; excluded via complement query
++    },
+   },
+ };
+diff --git a/src/components/Discover/constants.ts b/src/components/Discover/constants.ts
+index 957036ff..fbfef65d 100644
+--- a/src/components/Discover/constants.ts
++++ b/src/components/Discover/constants.ts
+@@ -160,6 +160,14 @@ export const prepareFilterValues = (
+     filterValues.excludeStatus = values.excludeStatus;
+   }
+ 
++  if (values.showType) {
++    filterValues.showType = values.showType;
++  }
++
++  if (values.excludeShowType) {
++    filterValues.excludeShowType = values.excludeShowType;
++  }
++
+   if (values.country) {
+     filterValues.country = values.country;
+   }
+diff --git a/src/components/Selector/index.tsx b/src/components/Selector/index.tsx
+index 6f0fedeb..fa18edb7 100644
+--- a/src/components/Selector/index.tsx
++++ b/src/components/Selector/index.tsx
+@@ -24,6 +24,7 @@ import orderBy from 'lodash/orderBy';
+ import { useEffect, useMemo, useState } from 'react';
+ import { useIntl } from 'react-intl';
+ import type { MultiValue, SingleValue } from 'react-select';
++import Select from 'react-select';
+ import AsyncSelect from 'react-select/async';
+ import useSWR from 'swr';
+ 
+@@ -48,6 +49,14 @@ const messages = defineMessages('components.Selector', {
+   allStudios: 'All Studios',
+   allKeywords: '-',
+   allStatuses: 'All Statuses',
++  allShowTypes: 'All Types',
++  documentary: 'Documentary',
++  news: 'News',
++  miniseries: 'Miniseries',
++  reality: 'Reality',
++  scripted: 'Scripted',
++  talkShow: 'Talk Show',
++  video: 'Video',
+   allCountries: 'All Production Countries',
+ });
+ 
+@@ -294,6 +303,49 @@ export const StatusSelector = ({
+   );
+ };
+ 
++export const ShowTypeSelector = ({
++  isMulti,
++  isDisabled,
++  defaultValue,
++  onChange,
++}: BaseSelectorMultiProps | BaseSelectorSingleProps) => {
++  const intl = useIntl();
++
++  const options = useMemo(
++    () => [
++      { label: intl.formatMessage(messages.scripted), value: 4 },
++      { label: intl.formatMessage(messages.miniseries), value: 2 },
++      { label: intl.formatMessage(messages.documentary), value: 0 },
++      { label: intl.formatMessage(messages.reality), value: 3 },
++      { label: intl.formatMessage(messages.talkShow), value: 5 },
++      { label: intl.formatMessage(messages.news), value: 1 },
++      { label: intl.formatMessage(messages.video), value: 6 },
++    ],
++    [intl]
++  );
++
++  const selectedOptions = useMemo(() => {
++    const ids = defaultValue ? defaultValue.split(/[,|]/).map(Number) : [];
++    return options.filter((option) => ids.includes(option.value));
++  }, [defaultValue, options]);
++
++  return (
++    <Select
++      className="react-select-container"
++      classNamePrefix="react-select"
++      isMulti={isMulti}
++      isDisabled={isDisabled}
++      options={options}
++      value={isMulti ? selectedOptions : (selectedOptions[0] ?? null)}
++      placeholder={intl.formatMessage(messages.allShowTypes)}
++      onChange={(value) => {
++        // eslint-disable-next-line @typescript-eslint/no-explicit-any
++        onChange(value as any);
++      }}
++    />
++  );
++};
++
+ export const KeywordSelector = ({
+   isMulti,
+   isDisabled,
+diff --git a/src/i18n/locale/en.json b/src/i18n/locale/en.json
+index 8dc73ae4..08b9c7b9 100644
+--- a/src/i18n/locale/en.json
++++ b/src/i18n/locale/en.json
+@@ -99,6 +99,7 @@
+   "components.Discover.FilterSlideover.releaseDate": "Release Date",
+   "components.Discover.FilterSlideover.runtime": "Runtime",
+   "components.Discover.FilterSlideover.runtimeText": "{minValue}-{maxValue} minute runtime",
++  "components.Discover.FilterSlideover.showType": "Show Type",
+   "components.Discover.FilterSlideover.status": "Status",
+   "components.Discover.FilterSlideover.streamingservices": "Streaming Services",
+   "components.Discover.FilterSlideover.studio": "Studio",
+@@ -634,15 +635,21 @@
+   "components.Selector.allCountries": "All Production Countries",
+   "components.Selector.allGenres": "All Genres",
+   "components.Selector.allKeywords": "-",
++  "components.Selector.allShowTypes": "All Types",
+   "components.Selector.allStatuses": "All Statuses",
+   "components.Selector.allStudios": "All Studios",
+   "components.Selector.canceled": "Canceled",
++  "components.Selector.documentary": "Documentary",
+   "components.Selector.ended": "Ended",
+   "components.Selector.inProduction": "In Production",
++  "components.Selector.miniseries": "Miniseries",
++  "components.Selector.news": "News",
+   "components.Selector.nooptions": "No results.",
+   "components.Selector.pilot": "Pilot",
+   "components.Selector.planned": "Planned",
++  "components.Selector.reality": "Reality",
+   "components.Selector.returningSeries": "Returning Series",
++  "components.Selector.scripted": "Scripted",
+   "components.Selector.searchCountries": "Select countries…",
+   "components.Selector.searchGenres": "Select genres…",
+   "components.Selector.searchKeywords": "Search keywords…",
+@@ -652,6 +659,8 @@
+   "components.Selector.showless": "Show Less",
+   "components.Selector.showmore": "Show More",
+   "components.Selector.starttyping": "Starting typing to search.",
++  "components.Selector.talkShow": "Talk Show",
++  "components.Selector.video": "Video",
+   "components.Settings.Notifications.NotificationsGotify.agentenabled": "Enable Agent",
+   "components.Settings.Notifications.NotificationsGotify.embedPoster": "Embed Poster",
+   "components.Settings.Notifications.NotificationsGotify.gotifysettingsfailed": "Gotify notification settings failed to save.",
+-- 
+2.54.0 (Apple Git-157)
+

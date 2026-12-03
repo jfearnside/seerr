@@ -15,7 +15,13 @@ Please report Seerr issues upstream, not here.
 
 | Patch | What it does |
 |---|---|
-| `patches/0001-origin-country.patch` | Adds a **Country of Origin** filter to Discover → TV and Movies (e.g. United Kingdom), using TMDB's `with_origin_country`. The source is on the [`feat/origin-country-filter`](../../tree/feat/origin-country-filter) branch. |
+| `0001-…exclusionary-discover-filters…` | Port of upstream PR [#3166](https://github.com/seerr-team/seerr/pull/3166) (author: TheReaperJay) to this release: Included/Excluded toggles on Discover filters, plus Production Country and exclude-by-language. |
+| `0002-…vote-count-filter-ceiling…` | Raises the TMDB User Vote Count slider from 1,000 to 10,000, so obscure barely-rated titles can be filtered out. |
+| `0003-…show-type-filter…` | Adds a Show Type filter to Series (Scripted, Miniseries, Documentary, Reality, Talk Show, News, Video), with include/exclude. |
+
+The source for these is the [`feat/discover-filters`](../../tree/feat/discover-filters) branch
+(one commit per patch). If PR #3166 is merged upstream, drop patch 0001 and
+regenerate 0002/0003 against the new release.
 
 ## How updates work
 

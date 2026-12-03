@@ -1,0 +1,2449 @@
+From c9066554ba98d03f9f2d7358f605ccded55f7407 Mon Sep 17 00:00:00 2001
+From: John Fearnside <29286841+jfearnside@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 18:46:01 -0700
+Subject: [PATCH 1/3] feat(discover): exclusionary discover filters (port of
+ seerr-team/seerr#3166)
+
+Applies the changes from upstream PR #3166 (author: TheReaperJay) onto
+v3.5.2. The only conflict was server/routes/discover.ts, resolved by taking
+the PR's plan/fill based handlers while keeping v3.5.2's per-media-type
+sortBy validation (MovieSortOptionsIterable / TvSortOptionsIterable).
+The PR's sortBy param types were narrowed to the per-type sort options
+introduced after the PR was written.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ docs/using-seerr/settings/general.md          |   7 +
+ seerr-api.yml                                 |  84 +++
+ server/api/themoviedb/index.ts                |  23 +
+ server/discover/countryCodes.ts               |  24 +
+ server/discover/fill.ts                       |  73 +++
+ server/discover/planBuilder.ts                | 157 +++++
+ server/discover/postFilter.ts                 |  41 ++
+ server/discover/schema.ts                     | 116 ++++
+ server/discover/types.ts                      | 170 +++++
+ server/routes/discover.ts                     | 316 +++++----
+ src/components/Common/SlideCheckbox/index.tsx |   7 +-
+ .../Discover/DiscoverMovies/index.tsx         |   8 +
+ src/components/Discover/DiscoverTv/index.tsx  |  10 +-
+ .../Discover/FilterSlideover/index.tsx        | 609 ++++++++++++------
+ src/components/Discover/capabilities.ts       |  64 ++
+ src/components/Discover/constants.ts          |  58 +-
+ src/components/Selector/index.tsx             |  87 ++-
+ src/hooks/useDiscover.ts                      |   1 +
+ src/hooks/useUpdateQueryParams.ts             |  18 +-
+ src/i18n/locale/en.json                       |  12 +-
+ 20 files changed, 1518 insertions(+), 367 deletions(-)
+ create mode 100644 server/discover/countryCodes.ts
+ create mode 100644 server/discover/fill.ts
+ create mode 100644 server/discover/planBuilder.ts
+ create mode 100644 server/discover/postFilter.ts
+ create mode 100644 server/discover/schema.ts
+ create mode 100644 server/discover/types.ts
+ create mode 100644 src/components/Discover/capabilities.ts
+
+diff --git a/docs/using-seerr/settings/general.md b/docs/using-seerr/settings/general.md
+index 24bf19da..d1fb2b68 100644
+--- a/docs/using-seerr/settings/general.md
++++ b/docs/using-seerr/settings/general.md
+@@ -40,6 +40,13 @@ Set the default display language for Seerr. Users can override this setting in t
+ 
+ These settings filter content shown on the "Discover" home page based on regional availability and original language, respectively. The Streaming Region filters the available streaming providers on the media page. Users can override these global settings by configuring these same options in their user settings.
+ 
++The Discover page also exposes a filter panel where each dimension can be toggled between **Included** and **Excluded**:
++
++- **Included** narrows results to items matching the selected values (for example, only movies in Spanish, or only productions from Mexico).
++- **Excluded** removes items matching the selected values (for example, hiding Hindi-language movies or productions from India).
++
++Streaming services currently support inclusion only in the Discover filter UI. (The underlying TMDB API exposes a provider-exclusion parameter, but it is not surfaced in the user interface because its practical value is low.)
++
+ ## Blocklist Region and Blocklist Language
+ 
+ These settings control the region and language used specifically for blocklist content scanning. The "Process Blocklisted Tags" job uses these settings to determine which content to scan for blocklisting, independent of the general Discover settings.
+diff --git a/seerr-api.yml b/seerr-api.yml
+index 24b825c7..00972083 100644
+--- a/seerr-api.yml
++++ b/seerr-api.yml
+@@ -5551,6 +5551,10 @@ paths:
+                   totalResults:
+                     type: number
+                     example: 200
++                  paginationIsEstimate:
++                    type: boolean
++                    example: false
++                    description: True when totalResults/totalPages are estimates because exclude post-filtering required over-fetching
+                   results:
+                     type: array
+                     items:
+@@ -5763,6 +5767,42 @@ paths:
+             enum: [exact, range]
+             example: exact
+           description: Determines whether to use exact certification matching or a certification range (internal use only, not sent to TMDB API)
++        - in: query
++          name: excludeGenres
++          schema:
++            type: string
++            example: '27,53'
++          description: Comma-separated genre IDs to exclude
++        - in: query
++          name: excludeStudio
++          schema:
++            type: string
++            example: '1,2'
++          description: Comma-separated studio IDs to exclude
++        - in: query
++          name: excludeWatchProviders
++          schema:
++            type: string
++            example: '8|9'
++          description: Pipe-separated watch provider IDs to exclude
++        - in: query
++          name: country
++          schema:
++            type: string
++            example: 'US,GB'
++          description: Comma-separated ISO 3166-1 country codes
++        - in: query
++          name: excludeCountries
++          schema:
++            type: string
++            example: 'IN,CN'
++          description: Comma-separated ISO 3166-1 country codes to exclude
++        - in: query
++          name: excludeLanguages
++          schema:
++            type: string
++            example: 'en,fr'
++          description: Comma-separated ISO 639-1 language codes to exclude
+       responses:
+         '200':
+           description: Results
+@@ -5780,6 +5820,10 @@ paths:
+                   totalResults:
+                     type: number
+                     example: 200
++                  paginationIsEstimate:
++                    type: boolean
++                    example: false
++                    description: True when totalResults/totalPages are estimates because exclude post-filtering required over-fetching
+                   results:
+                     type: array
+                     items:
+@@ -6094,6 +6138,42 @@ paths:
+             enum: [exact, range]
+             example: exact
+           description: Determines whether to use exact certification matching or a certification range (internal use only, not sent to TMDB API)
++        - in: query
++          name: excludeGenres
++          schema:
++            type: string
++            example: '27,53'
++          description: Comma-separated genre IDs to exclude
++        - in: query
++          name: excludeWatchProviders
++          schema:
++            type: string
++            example: '8|9'
++          description: Pipe-separated watch provider IDs to exclude
++        - in: query
++          name: country
++          schema:
++            type: string
++            example: 'US,GB'
++          description: Comma-separated ISO 3166-1 country codes
++        - in: query
++          name: excludeCountries
++          schema:
++            type: string
++            example: 'IN,CN'
++          description: Comma-separated ISO 3166-1 country codes to exclude
++        - in: query
++          name: excludeLanguages
++          schema:
++            type: string
++            example: 'en,fr'
++          description: Comma-separated ISO 639-1 language codes to exclude
++        - in: query
++          name: excludeStatus
++          schema:
++            type: string
++            example: '2,3'
++          description: Comma-separated status IDs to exclude
+       responses:
+         '200':
+           description: Results
+@@ -6111,6 +6191,10 @@ paths:
+                   totalResults:
+                     type: number
+                     example: 200
++                  paginationIsEstimate:
++                    type: boolean
++                    example: false
++                    description: True when totalResults/totalPages are estimates because exclude post-filtering required over-fetching
+                   results:
+                     type: array
+                     items:
+diff --git a/server/api/themoviedb/index.ts b/server/api/themoviedb/index.ts
+index 4693b3e8..b7822104 100644
+--- a/server/api/themoviedb/index.ts
++++ b/server/api/themoviedb/index.ts
+@@ -109,6 +109,11 @@ interface DiscoverMovieOptions {
+   certificationGte?: string;
+   certificationLte?: string;
+   certificationCountry?: string;
++  excludeGenres?: string;
++  excludeStudio?: string;
++  excludeWatchProviders?: string;
++  country?: string;
++  originCountryParam?: string;
+ }
+ 
+ interface DiscoverTvOptions {
+@@ -136,6 +141,9 @@ interface DiscoverTvOptions {
+   certificationGte?: string;
+   certificationLte?: string;
+   certificationCountry?: string;
++  excludeGenres?: string;
++  excludeWatchProviders?: string;
++  country?: string;
+ }
+ 
+ const TV_DETAILS_TTL = 43200;
+@@ -702,6 +710,11 @@ class TheMovieDb extends ExternalAPI implements TvShowProvider {
+     certificationGte,
+     certificationLte,
+     certificationCountry,
++    excludeGenres,
++    excludeStudio,
++    excludeWatchProviders,
++    country,
++    originCountryParam,
+   }: DiscoverMovieOptions = {}): Promise<TmdbSearchMovieResponse> => {
+     try {
+       const defaultFutureDate = new Date(
+@@ -754,6 +767,10 @@ class TheMovieDb extends ExternalAPI implements TvShowProvider {
+           'certification.gte': certificationGte,
+           'certification.lte': certificationLte,
+           certification_country: certificationCountry,
++          without_genres: excludeGenres,
++          without_companies: excludeStudio,
++          without_watch_providers: excludeWatchProviders,
++          with_origin_country: originCountryParam ?? country,
+         },
+       });
+ 
+@@ -790,6 +807,9 @@ class TheMovieDb extends ExternalAPI implements TvShowProvider {
+     certificationGte,
+     certificationLte,
+     certificationCountry,
++    excludeGenres,
++    excludeWatchProviders,
++    country,
+   }: DiscoverTvOptions = {}): Promise<TmdbSearchTvResponse> => {
+     try {
+       const defaultFutureDate = new Date(
+@@ -842,6 +862,9 @@ class TheMovieDb extends ExternalAPI implements TvShowProvider {
+           'certification.gte': certificationGte,
+           'certification.lte': certificationLte,
+           certification_country: certificationCountry,
++          without_genres: excludeGenres,
++          without_watch_providers: excludeWatchProviders,
++          with_origin_country: country,
+         },
+       });
+ 
+diff --git a/server/discover/countryCodes.ts b/server/discover/countryCodes.ts
+new file mode 100644
+index 00000000..a226cbca
+--- /dev/null
++++ b/server/discover/countryCodes.ts
+@@ -0,0 +1,24 @@
++import type TheMovieDb from '@server/api/themoviedb';
++
++/**
++ * Returns all ISO 3166-1 country codes. Reuses the existing `getRegions()`
++ * method which is already cached for 24 hours via nodeCache.
++ */
++export async function getAllCountryCodes(tmdb: TheMovieDb): Promise<string[]> {
++  const regions = await tmdb.getRegions();
++  return regions.map((r) => r.iso_3166_1).filter(Boolean);
++}
++
++/**
++ * Given the full set of codes and a subset to exclude, returns a pipe-joined
++ * string of everything EXCEPT the excluded codes. TMDB has no way to exclude
++ * an origin country directly, so we instead ask it to include the complement.
++ */
++export function buildComplement(allCodes: string[], exclude: string[]): string {
++  const excludeSet = new Set(exclude);
++  const result = allCodes.filter((c) => !excludeSet.has(c)).join('|');
++  if (result.length > 7500) {
++    throw new Error('Complement string exceeds safe URL length');
++  }
++  return result;
++}
+diff --git a/server/discover/fill.ts b/server/discover/fill.ts
+new file mode 100644
+index 00000000..e677933c
+--- /dev/null
++++ b/server/discover/fill.ts
+@@ -0,0 +1,73 @@
++import { PAGE_SIZE } from '@server/discover/planBuilder';
++import { applyPostFilter } from '@server/discover/postFilter';
++import type { HonestPage, ListResult, PostFilterSpec } from './types';
++
++interface TmdbPage<T> {
++  results: T[];
++  total_pages: number;
++  total_results: number;
++}
++
++/**
++ * Fetch TMDB discover pages and return a result whose pagination tells the
++ * truth about what the user will actually see.
++ *
++ * When no post-filter is active (common case), exactly one TMDB call is made
++ * and the response is honest.
++ *
++ * When a post-filter IS active (language exclude, TV country exclude), TMDB's
++ * total_results is a pre-filter count. To fill the requested page with real
++ * results we may need to over-fetch — up to `maxOverFetch` extra pages. This
++ * is a bounded trade of correctness for calls.
++ */
++export async function fillPage<T extends ListResult>(
++  fetch: (page: number) => Promise<TmdbPage<T>>,
++  postFilter: PostFilterSpec,
++  requestedPage: number,
++  maxOverFetch = 3
++): Promise<HonestPage<T>> {
++  const hasPostFilter =
++    !!postFilter.excludeLanguages?.length ||
++    !!postFilter.excludeCountries?.length;
++
++  if (!hasPostFilter) {
++    const res = await fetch(requestedPage);
++    return {
++      page: requestedPage,
++      totalPages: res.total_pages,
++      totalResults: res.total_results,
++      results: res.results,
++      paginationIsEstimate: false,
++    };
++  }
++
++  const collected: T[] = [];
++  let tmdbPage = requestedPage;
++  let extra = 0;
++  let lastTotalPages = 0;
++  let lastTotalResults = 0;
++  let anyDropped = false;
++
++  while (collected.length < PAGE_SIZE) {
++    const res = await fetch(tmdbPage);
++    lastTotalPages = res.total_pages;
++    lastTotalResults = res.total_results;
++
++    const { filtered, dropped } = applyPostFilter(res.results, postFilter);
++    if (dropped > 0) anyDropped = true;
++    collected.push(...filtered);
++
++    if (extra >= maxOverFetch) break;
++    if (tmdbPage >= res.total_pages) break;
++    tmdbPage++;
++    extra++;
++  }
++
++  return {
++    page: requestedPage,
++    totalPages: lastTotalPages,
++    totalResults: lastTotalResults,
++    results: collected.slice(0, PAGE_SIZE),
++    paginationIsEstimate: anyDropped,
++  };
++}
+diff --git a/server/discover/planBuilder.ts b/server/discover/planBuilder.ts
+new file mode 100644
+index 00000000..fc87a499
+--- /dev/null
++++ b/server/discover/planBuilder.ts
+@@ -0,0 +1,157 @@
++import type { MovieSortOptions, TvSortOptions } from '@server/api/themoviedb';
++import { buildComplement } from '@server/discover/countryCodes';
++import type {
++  DiscoverFilter,
++  DiscoverPlan,
++  PostFilterSpec,
++  TmdbDiscoverMovieParams,
++  TmdbDiscoverTvParams,
++} from './types';
++
++const PAGE_SIZE = 20;
++
++const ALL_TV_STATUS = ['0', '1', '2', '3', '4', '5'];
++
++/** Normalise a date string to YYYY-MM-DD as TMDB expects. */
++const normalizeDate = (d?: string): string | undefined =>
++  d ? new Date(d).toISOString().split('T')[0] : undefined;
++
++const join = (arr?: string[]): string | undefined =>
++  arr?.length ? arr.join(',') : undefined;
++
++/**
++ * Translate a structured discover filter into the options the TMDB wrapper
++ * needs plus any post-filter rules the route handler must apply after TMDB
++ * returns. Centralising this here keeps the route handlers thin.
++ *
++ * Some dimensions are filtered natively by TMDB (genres, companies, watch
++ * providers). Others cannot be, because the data source exposes no param or
++ * no field on the list response — those are handled either by post-filtering
++ * the returned items (language) or by asking TMDB to include the complement
++ * of what we want to exclude (movie country, TV status).
++ */
++export function buildDiscoverPlan(
++  filter: DiscoverFilter,
++  mediaType: 'movie' | 'tv',
++  allCountryCodes: string[]
++): DiscoverPlan {
++  const discoverOptions =
++    mediaType === 'movie'
++      ? ({} as TmdbDiscoverMovieParams)
++      : ({} as TmdbDiscoverTvParams);
++  const postFilter: PostFilterSpec = {};
++
++  // Normalise: ensure every dimension exists (the schema always produces a
++  // full object, but callers may pass partials).
++  const dim = (d: typeof filter.genres | undefined) => d ?? {};
++
++  // ── Sort / page ──
++  if (filter.sortBy) {
++    discoverOptions.sortBy = filter.sortBy as MovieSortOptions & TvSortOptions;
++  }
++
++  // Genres — TMDB filters natively via with_genres / without_genres
++  if (dim(filter.genres).include?.length)
++    discoverOptions.genre = filter.genres.include!.join(',');
++  if (dim(filter.genres).exclude?.length)
++    discoverOptions.excludeGenres = filter.genres.exclude!.join(',');
++
++  // Keywords — TMDB filters natively via with_keywords / without_keywords
++  discoverOptions.keywords = join(dim(filter.keywords).include);
++  if (dim(filter.keywords).exclude?.length)
++    discoverOptions.excludeKeywords = filter.keywords!.exclude!.join(',');
++
++  // Studio — movies only (TMDB: with_companies / without_companies)
++  if (mediaType === 'movie') {
++    const movieOptions = discoverOptions as TmdbDiscoverMovieParams;
++    movieOptions.studio = join(dim(filter.studio).include);
++    if (dim(filter.studio).exclude?.length)
++      movieOptions.excludeStudio = filter.studio!.exclude!.join(',');
++  }
++
++  // Watch providers — TMDB filters natively via with_watch_providers
++  // (exclude is technically possible via without_watch_providers but not
++  // surfaced in the UI — see FILTER_CAPABILITIES).
++  discoverOptions.watchProviders = join(dim(filter.watchProviders).include);
++
++  // Language — original_language is on both movie and TV list responses, so
++  // exclude can be applied as a post-filter. Include uses the native param.
++  if (dim(filter.language).include?.length)
++    discoverOptions.originalLanguage = filter.language!.include!.join('|');
++  if (dim(filter.language).exclude?.length)
++    postFilter.excludeLanguages = filter.language!.exclude;
++
++  // Country — origin_country is absent from the movie list response but
++  // present on TV. Excluding a movie country therefore has to be done by
++  // asking TMDB to include the complement; excluding a TV country can be
++  // done locally after TMDB returns.
++  if (mediaType === 'movie') {
++    const movieOptions = discoverOptions as TmdbDiscoverMovieParams;
++    if (dim(filter.country).exclude?.length) {
++      movieOptions.originCountryParam = buildComplement(
++        allCountryCodes,
++        filter.country!.exclude!
++      );
++    } else if (dim(filter.country).include?.length) {
++      movieOptions.originCountryParam = filter.country!.include!.join('|');
++    }
++  } else {
++    const tvOptions = discoverOptions as TmdbDiscoverTvParams;
++    if (dim(filter.country).include?.length)
++      tvOptions.country = filter.country!.include!.join('|');
++    if (dim(filter.country).exclude?.length)
++      postFilter.excludeCountries = filter.country!.exclude;
++  }
++
++  // TV status — no without_status param, so exclude by asking for the
++  // complement of the excluded values via with_status.
++  if (mediaType === 'tv') {
++    const tvOptions = discoverOptions as TmdbDiscoverTvParams;
++    if (dim(filter.status).exclude?.length) {
++      tvOptions.withStatus = buildComplement(
++        ALL_TV_STATUS,
++        filter.status!.exclude!
++      );
++    } else if (dim(filter.status).include?.length) {
++      tvOptions.withStatus = filter.status!.include!.join('|');
++    }
++  }
++
++  // ── Ranges ──
++  if (mediaType === 'movie' && filter.primaryReleaseDate) {
++    const movieOptions = discoverOptions as TmdbDiscoverMovieParams;
++    movieOptions.primaryReleaseDateGte = normalizeDate(
++      filter.primaryReleaseDate.gte
++    );
++    movieOptions.primaryReleaseDateLte = normalizeDate(
++      filter.primaryReleaseDate.lte
++    );
++  }
++  if (mediaType === 'tv' && filter.firstAirDate) {
++    const tvOptions = discoverOptions as TmdbDiscoverTvParams;
++    tvOptions.firstAirDateGte = normalizeDate(filter.firstAirDate.gte);
++    tvOptions.firstAirDateLte = normalizeDate(filter.firstAirDate.lte);
++  }
++  if (filter.runtime) {
++    discoverOptions.withRuntimeGte = filter.runtime.gte;
++    discoverOptions.withRuntimeLte = filter.runtime.lte;
++  }
++  if (filter.voteAverage) {
++    discoverOptions.voteAverageGte = filter.voteAverage.gte;
++    discoverOptions.voteAverageLte = filter.voteAverage.lte;
++  }
++  if (filter.voteCount) {
++    discoverOptions.voteCountGte = filter.voteCount.gte;
++    discoverOptions.voteCountLte = filter.voteCount.lte;
++  }
++  if (filter.certification) {
++    discoverOptions.certification = filter.certification.value;
++    discoverOptions.certificationGte = filter.certification.gte;
++    discoverOptions.certificationLte = filter.certification.lte;
++    discoverOptions.certificationCountry = filter.certification.country;
++  }
++
++  return { discoverOptions, postFilter };
++}
++
++export { PAGE_SIZE };
+diff --git a/server/discover/postFilter.ts b/server/discover/postFilter.ts
+new file mode 100644
+index 00000000..64640b52
+--- /dev/null
++++ b/server/discover/postFilter.ts
+@@ -0,0 +1,41 @@
++import type { ListResult, PostFilterSpec } from './types';
++
++/**
++ * Apply post-filter rules to discover results that have already been returned
++ * by TMDB. Used for exclusion dimensions where TMDB has no native `without_*`
++ * param and the relevant field IS present on the list response (language on
++ * both movie/TV, origin_country on TV only).
++ *
++ * Pure function — no imports from the API, route, or DB layers.
++ */
++export function applyPostFilter<T extends ListResult>(
++  results: T[],
++  spec: PostFilterSpec
++): { filtered: T[]; dropped: number } {
++  const langSet = spec.excludeLanguages?.length
++    ? new Set(spec.excludeLanguages)
++    : null;
++  const countrySet = spec.excludeCountries?.length
++    ? new Set(spec.excludeCountries)
++    : null;
++
++  if (!langSet && !countrySet) {
++    return { filtered: results, dropped: 0 };
++  }
++
++  const filtered = results.filter((item) => {
++    if (
++      langSet &&
++      item.original_language &&
++      langSet.has(item.original_language)
++    ) {
++      return false;
++    }
++    if (countrySet && item.origin_country?.some((c) => countrySet.has(c))) {
++      return false;
++    }
++    return true;
++  });
++
++  return { filtered, dropped: results.length - filtered.length };
++}
+diff --git a/server/discover/schema.ts b/server/discover/schema.ts
+new file mode 100644
+index 00000000..29a2e4e5
+--- /dev/null
++++ b/server/discover/schema.ts
+@@ -0,0 +1,116 @@
++/**
++ * Discover filter parsing.
++ *
++ * The query schema is built from {@link DISCOVER_DIMENSIONS} so the flat
++ * URL-param keys cannot drift from the structured type. Both the client
++ * (flat `FilterOptions` shape, via `@server/discover/schema`) and the server
++ * (structured `DiscoverFilter` via {@link DiscoverFilterSchema}) import it.
++ *
++ * `z.coerce.string()` accepts both Express `req.query` values (string |
++ * string[]) and plain router strings, so one schema serves both consumers.
++ */
++import { z } from 'zod';
++import {
++  DISCOVER_DIMENSIONS,
++  type DimensionFilter,
++  type DimensionFlatKey,
++  type DimensionKey,
++  type DiscoverFilter,
++} from './types';
++
++const split = (v?: string): string[] | undefined => {
++  // Seerr selectors use a mix of separators: LanguageSelector and
++  // StatusSelector emit pipe-separated values (shared with user settings),
++  // while GenreSelector, KeywordSelector, CountrySelector, etc. use commas.
++  // Accepting both keeps the URL contract compatible with the existing
++  // components instead of forcing a migration to a single separator.
++  const arr = v?.split(/[,|]/).filter(Boolean);
++  return arr?.length ? arr : undefined;
++};
++
++const range = (gte?: string, lte?: string) =>
++  gte || lte ? { gte, lte } : undefined;
++
++// Build the dimension shape directly from the registry so the flat keys stay
++// in lockstep with the structured type. `Object.fromEntries` widens keys, so
++// we cast back to the exact literal union.
++const dimensionShape = Object.fromEntries(
++  (
++    Object.entries(DISCOVER_DIMENSIONS) as [
++      DimensionKey,
++      (typeof DISCOVER_DIMENSIONS)[DimensionKey],
++    ][]
++  ).flatMap(([, { includeKey, excludeKey }]) => [
++    [includeKey, z.coerce.string().optional()],
++    [excludeKey, z.coerce.string().optional()],
++  ])
++) as Record<DimensionFlatKey, z.ZodOptional<z.ZodString>>;
++
++/**
++ * Flat URL-param schema. The single source of truth for which query params
++ * discover accepts. Imported by the client as `QueryFilterOptions` and by the
++ * server as the base of {@link DiscoverFilterSchema}.
++ */
++export const DiscoverFilterQuerySchema = z.object({
++  ...dimensionShape,
++  // Ranges
++  primaryReleaseDateGte: z.coerce.string().optional(),
++  primaryReleaseDateLte: z.coerce.string().optional(),
++  firstAirDateGte: z.coerce.string().optional(),
++  firstAirDateLte: z.coerce.string().optional(),
++  withRuntimeGte: z.coerce.string().optional(),
++  withRuntimeLte: z.coerce.string().optional(),
++  voteAverageGte: z.coerce.string().optional(),
++  voteAverageLte: z.coerce.string().optional(),
++  voteCountGte: z.coerce.string().optional(),
++  voteCountLte: z.coerce.string().optional(),
++  // Certification
++  certification: z.coerce.string().optional(),
++  certificationGte: z.coerce.string().optional(),
++  certificationLte: z.coerce.string().optional(),
++  certificationCountry: z.coerce.string().optional(),
++  certificationMode: z.enum(['exact', 'range']).optional(),
++  // Watch providers
++  watchRegion: z.coerce.string().optional(),
++  // Scalars
++  sortBy: z.coerce.string().optional(),
++});
++
++/** Server-side transform: flat params → structured, plan-ready filter. */
++export const DiscoverFilterSchema = DiscoverFilterQuerySchema.transform(
++  (raw): DiscoverFilter => {
++    const dimensions = {} as Record<DimensionKey, DimensionFilter>;
++    for (const [dim, { includeKey, excludeKey }] of Object.entries(
++      DISCOVER_DIMENSIONS
++    ) as [DimensionKey, (typeof DISCOVER_DIMENSIONS)[DimensionKey]][]) {
++      dimensions[dim] = {
++        include: split(raw[includeKey]),
++        exclude: split(raw[excludeKey]),
++      };
++    }
++    return {
++      ...dimensions,
++      primaryReleaseDate: range(
++        raw.primaryReleaseDateGte,
++        raw.primaryReleaseDateLte
++      ),
++      firstAirDate: range(raw.firstAirDateGte, raw.firstAirDateLte),
++      runtime: range(raw.withRuntimeGte, raw.withRuntimeLte),
++      voteAverage: range(raw.voteAverageGte, raw.voteAverageLte),
++      voteCount: range(raw.voteCountGte, raw.voteCountLte),
++      certification:
++        raw.certification ||
++        raw.certificationGte ||
++        raw.certificationLte ||
++        raw.certificationCountry
++          ? {
++              value: raw.certification,
++              gte: raw.certificationGte,
++              lte: raw.certificationLte,
++              country: raw.certificationCountry,
++            }
++          : undefined,
++      sortBy: raw.sortBy,
++    };
++  }
++);
+diff --git a/server/discover/types.ts b/server/discover/types.ts
+new file mode 100644
+index 00000000..6c20262c
+--- /dev/null
++++ b/server/discover/types.ts
+@@ -0,0 +1,170 @@
++/**
++ * Single source of truth for discover filter dimensions and their derived
++ * shapes.
++ *
++ * The {@link DISCOVER_DIMENSIONS} registry is the only place dimension names
++ * are written. Everything else — the {@link DimensionKey} union, the
++ * {@link DiscoverFilter} type, the query schema, the capabilities matrix — is
++ * derived from it. Adding a dimension here is a compile error in every
++ * consumer until it is wired up; removing one removes it everywhere.
++ *
++ * Imported by both server (route handlers, plan builder) and client (the
++ * discover slideover), via the existing `@server/*` alias.
++ */
++
++import type { MovieSortOptions, TvSortOptions } from '@server/api/themoviedb';
++
++/** Paired include/exclude URL-param keys for one dimension. */
++interface DimensionKeys {
++  includeKey: string;
++  excludeKey: string;
++}
++
++/**
++ * The dimension registry. Each entry maps a structured dimension key to its
++ * two flat URL-param names. The plural/singular asymmetry (e.g. `genre` but
++ * `keywords`) reflects the existing URL contract and cannot be changed without
++ * a breaking param rename.
++ */
++export const DISCOVER_DIMENSIONS = {
++  genres: { includeKey: 'genre', excludeKey: 'excludeGenres' },
++  keywords: { includeKey: 'keywords', excludeKey: 'excludeKeywords' },
++  studio: { includeKey: 'studio', excludeKey: 'excludeStudio' },
++  watchProviders: {
++    includeKey: 'watchProviders',
++    excludeKey: 'excludeWatchProviders',
++  },
++  language: { includeKey: 'language', excludeKey: 'excludeLanguages' },
++  country: { includeKey: 'country', excludeKey: 'excludeCountries' },
++  status: { includeKey: 'status', excludeKey: 'excludeStatus' },
++} as const satisfies Record<string, DimensionKeys>;
++
++/** Structured dimension key — derived from the registry. */
++export type DimensionKey = keyof typeof DISCOVER_DIMENSIONS;
++
++/** Flat URL-param key belonging to any dimension — derived from the registry. */
++export type DimensionFlatKey = (typeof DISCOVER_DIMENSIONS)[DimensionKey][
++  | 'includeKey'
++  | 'excludeKey'];
++
++/** A single dimension that supports paired include/exclude lists. */
++export interface DimensionFilter<T = string> {
++  include?: T[];
++  exclude?: T[];
++}
++
++/**
++ * Structured discover filter.
++ *
++ * Paired dimensions collapse the flat URL params (`genre` + `excludeGenres`)
++ * into one object (`genres: { include, exclude }`). The dimension keys are
++ * mapped over {@link DimensionKey}, so every registry entry must appear.
++ * Range and scalar fields stay flat because a range is inherently single-mode.
++ */
++export type DiscoverFilter = {
++  [K in DimensionKey]: DimensionFilter;
++} & {
++  primaryReleaseDate?: { gte?: string; lte?: string };
++  firstAirDate?: { gte?: string; lte?: string };
++  runtime?: { gte?: string; lte?: string };
++  voteAverage?: { gte?: string; lte?: string };
++  voteCount?: { gte?: string; lte?: string };
++  certification?: {
++    value?: string;
++    gte?: string;
++    lte?: string;
++    country?: string;
++  };
++  sortBy?: string;
++};
++
++/** Params to forward to the TMDB `/discover/movie` endpoint. */
++export interface TmdbDiscoverMovieParams {
++  sortBy?: MovieSortOptions;
++  primaryReleaseDateGte?: string;
++  primaryReleaseDateLte?: string;
++  withRuntimeGte?: string;
++  withRuntimeLte?: string;
++  voteAverageGte?: string;
++  voteAverageLte?: string;
++  voteCountGte?: string;
++  voteCountLte?: string;
++  originalLanguage?: string;
++  genre?: string;
++  excludeGenres?: string;
++  keywords?: string;
++  excludeKeywords?: string;
++  studio?: string;
++  excludeStudio?: string;
++  watchProviders?: string;
++  excludeWatchProviders?: string;
++  certification?: string;
++  certificationGte?: string;
++  certificationLte?: string;
++  certificationCountry?: string;
++  originCountryParam?: string;
++}
++
++/** Params to forward to the TMDB `/discover/tv` endpoint. */
++export interface TmdbDiscoverTvParams {
++  sortBy?: TvSortOptions;
++  firstAirDateGte?: string;
++  firstAirDateLte?: string;
++  withRuntimeGte?: string;
++  withRuntimeLte?: string;
++  voteAverageGte?: string;
++  voteAverageLte?: string;
++  voteCountGte?: string;
++  voteCountLte?: string;
++  originalLanguage?: string;
++  genre?: string;
++  excludeGenres?: string;
++  keywords?: string;
++  excludeKeywords?: string;
++  watchProviders?: string;
++  excludeWatchProviders?: string;
++  withStatus?: string;
++  certification?: string;
++  certificationGte?: string;
++  certificationLte?: string;
++  certificationCountry?: string;
++  country?: string;
++}
++
++/** Post-filter rules applied locally after TMDB returns. */
++export interface PostFilterSpec {
++  excludeLanguages?: string[];
++  excludeCountries?: string[];
++}
++
++/**
++ * Execution plan for a discover request. The plan builder translates a
++ * structured filter into wrapper-level options + post-filter rules; the route
++ * handler just executes the plan.
++ */
++export interface DiscoverPlan {
++  /** Options spread into the TMDB wrapper's getDiscoverMovies/getDiscoverTv. */
++  discoverOptions: TmdbDiscoverMovieParams | TmdbDiscoverTvParams;
++  /** Rules applied locally after TMDB returns (fields TMDB can't filter natively). */
++  postFilter: PostFilterSpec;
++}
++
++/** Minimum shape a list item needs to be post-filterable. */
++export interface ListResult {
++  original_language?: string;
++  origin_country?: string[];
++}
++
++/**
++ * Discover response that tells the truth about pagination.
++ *
++ * When `paginationIsEstimate` is true, `totalResults` is TMDB's pre-filter
++ * count and the UI should display it as an estimate.
++ */
++export interface HonestPage<T = unknown> {
++  page: number;
++  totalPages: number;
++  totalResults: number;
++  results: T[];
++  paginationIsEstimate: boolean;
++}
+diff --git a/server/routes/discover.ts b/server/routes/discover.ts
+index a949764e..04c2ad7d 100644
+--- a/server/routes/discover.ts
++++ b/server/routes/discover.ts
+@@ -6,6 +6,14 @@ import TheMovieDb, {
+ import type { TmdbKeyword } from '@server/api/themoviedb/interfaces';
+ import { MediaType } from '@server/constants/media';
+ import { getRepository } from '@server/datasource';
++import { getAllCountryCodes } from '@server/discover/countryCodes';
++import { fillPage } from '@server/discover/fill';
++import { buildDiscoverPlan } from '@server/discover/planBuilder';
++import { DiscoverFilterSchema } from '@server/discover/schema';
++import type {
++  TmdbDiscoverMovieParams,
++  TmdbDiscoverTvParams,
++} from '@server/discover/types';
+ import Media from '@server/entity/Media';
+ import { User } from '@server/entity/User';
+ import { Watchlist } from '@server/entity/Watchlist';
+@@ -51,6 +59,42 @@ export const createTmdbWithRegionLanguage = (user?: User): TheMovieDb => {
+   });
+ };
+ 
++/**
++ * Resolve the `server` and `all` language shorthands to concrete ISO codes.
++ * Mirrors the logic in createTmdbWithRegionLanguage but returns the list of
++ * codes instead of joining them, so callers can use the same resolution for
++ * include and exclude filters.
++ */
++export const resolveOriginalLanguageCodes = (user?: User): string[] => {
++  const settings = getSettings();
++  const raw =
++    user?.settings?.originalLanguage === 'all'
++      ? ''
++      : user?.settings?.originalLanguage
++        ? user?.settings?.originalLanguage
++        : settings.main.originalLanguage;
++
++  if (!raw) {
++    return [];
++  }
++
++  return raw
++    .split('|')
++    .map((code) => code.trim())
++    .filter(Boolean);
++};
++
++export const resolveServerLanguage = (
++  codes: string[],
++  user?: User
++): string[] => {
++  const resolved = codes.map((code) =>
++    code === 'server' ? resolveOriginalLanguageCodes(user) : [code]
++  );
++
++  return resolved.flat();
++};
++
+ export const createTmdbWithBlocklistSettings = (): TheMovieDb => {
+   const settings = getSettings();
+ 
+@@ -62,118 +106,98 @@ export const createTmdbWithBlocklistSettings = (): TheMovieDb => {
+ 
+ const discoverRoutes = Router();
+ 
+-const QueryFilterOptions = z.object({
+-  page: z.coerce.string().optional(),
+-  primaryReleaseDateGte: z.coerce.string().optional(),
+-  primaryReleaseDateLte: z.coerce.string().optional(),
+-  firstAirDateGte: z.coerce.string().optional(),
+-  firstAirDateLte: z.coerce.string().optional(),
+-  studio: z.coerce.string().optional(),
+-  genre: z.coerce.string().optional(),
+-  keywords: z.coerce.string().optional(),
+-  excludeKeywords: z.coerce.string().optional(),
+-  language: z.coerce.string().optional(),
+-  withRuntimeGte: z.coerce.string().optional(),
+-  withRuntimeLte: z.coerce.string().optional(),
+-  voteAverageGte: z.coerce.string().optional(),
+-  voteAverageLte: z.coerce.string().optional(),
+-  voteCountGte: z.coerce.string().optional(),
+-  voteCountLte: z.coerce.string().optional(),
+-  network: z.coerce.string().optional(),
+-  watchProviders: z.coerce.string().optional(),
+-  watchRegion: z.coerce.string().optional(),
+-  status: z.coerce.string().optional(),
+-  certification: z.coerce.string().optional(),
+-  certificationGte: z.coerce.string().optional(),
+-  certificationLte: z.coerce.string().optional(),
+-  certificationCountry: z.coerce.string().optional(),
+-  certificationMode: z.enum(['exact', 'range']).optional(),
+-});
+-
+-export type FilterOptions = z.infer<typeof QueryFilterOptions>;
+-const MovieApiQuerySchema = QueryFilterOptions.omit({
+-  certificationMode: true,
+-}).extend({
+-  sortBy: z.enum(MovieSortOptionsIterable).optional().catch(undefined),
+-});
+-const TvApiQuerySchema = QueryFilterOptions.omit({
+-  certificationMode: true,
+-}).extend({
+-  sortBy: z.enum(TvSortOptionsIterable).optional().catch(undefined),
+-});
++// Reject unknown sort options instead of forwarding them to TMDB.
++const MovieSortSchema = z
++  .enum(MovieSortOptionsIterable)
++  .optional()
++  .catch(undefined);
++const TvSortSchema = z.enum(TvSortOptionsIterable).optional().catch(undefined);
+ 
+ discoverRoutes.get('/movies', async (req, res, next) => {
+   const tmdb = createTmdbWithRegionLanguage(req.user);
+ 
+   try {
+-    const query = MovieApiQuerySchema.parse(req.query);
+-    const keywords = query.keywords;
+-    const excludeKeywords = query.excludeKeywords;
++    const filter = DiscoverFilterSchema.parse(req.query);
++    filter.sortBy = MovieSortSchema.parse(filter.sortBy);
++
++    // Resolve language shorthand `server` to the configured ISO codes so
++    // include/exclude behave symmetrically. `all` or empty settings resolve
++    // to no codes, which means no filter is applied.
++    if (filter.language.include) {
++      filter.language.include = resolveServerLanguage(
++        filter.language.include,
++        req.user
++      );
++    }
++    if (filter.language.exclude) {
++      filter.language.exclude = resolveServerLanguage(
++        filter.language.exclude,
++        req.user
++      );
++    }
+ 
+-    const data = await tmdb.getDiscoverMovies({
+-      page: Number(query.page),
+-      sortBy: query.sortBy,
+-      language: req.locale ?? query.language,
+-      originalLanguage: query.language,
+-      genre: query.genre,
+-      studio: query.studio,
+-      primaryReleaseDateLte: query.primaryReleaseDateLte
+-        ? new Date(query.primaryReleaseDateLte).toISOString().split('T')[0]
+-        : undefined,
+-      primaryReleaseDateGte: query.primaryReleaseDateGte
+-        ? new Date(query.primaryReleaseDateGte).toISOString().split('T')[0]
+-        : undefined,
+-      keywords,
+-      excludeKeywords,
+-      withRuntimeGte: query.withRuntimeGte,
+-      withRuntimeLte: query.withRuntimeLte,
+-      voteAverageGte: query.voteAverageGte,
+-      voteAverageLte: query.voteAverageLte,
+-      voteCountGte: query.voteCountGte,
+-      voteCountLte: query.voteCountLte,
+-      watchProviders: query.watchProviders,
+-      watchRegion: query.watchRegion,
+-      certification: query.certification,
+-      certificationGte: query.certificationGte,
+-      certificationLte: query.certificationLte,
+-      certificationCountry: query.certificationCountry,
+-    });
++    // Country codes are only needed when the request actually filters by
++    // country, so avoid the extra TMDB call in the common case.
++    const needsCountryCodes =
++      filter.country.include?.length || filter.country.exclude?.length;
++    const countryCodes = needsCountryCodes
++      ? await getAllCountryCodes(tmdb)
++      : [];
++    const plan = buildDiscoverPlan(filter, 'movie', countryCodes);
++
++    const page = await fillPage(
++      (p) =>
++        tmdb.getDiscoverMovies({
++          ...(plan.discoverOptions as TmdbDiscoverMovieParams),
++          page: p,
++          language: req.locale,
++          watchRegion: req.query.watchRegion as string | undefined,
++        }),
++      plan.postFilter,
++      Number(req.query.page) || 1
++    );
+ 
+     const media = await Media.getRelatedMedia(
+       req.user,
+-      data.results.map((result) => ({
++      page.results.map((result) => ({
+         tmdbId: result.id,
+         mediaType: MediaType.MOVIE,
+       })),
+       { includeActiveRequest: true }
+     );
+ 
++    const keywordIds = [
++      ...(filter.keywords.include ?? []),
++      ...(filter.keywords.exclude ?? []),
++    ];
+     let keywordData: TmdbKeyword[] = [];
+-    if (keywords) {
+-      const splitKeywords = keywords.split(',');
+-
+-      const keywordResults = await Promise.all(
+-        splitKeywords.map(async (keywordId) => {
+-          return await tmdb.getKeywordDetails({ keywordId: Number(keywordId) });
+-        })
+-      );
+-
+-      keywordData = keywordResults.filter(
+-        (keyword): keyword is TmdbKeyword => keyword !== null
+-      );
++    if (keywordIds.length) {
++      keywordData = (
++        await Promise.allSettled(
++          keywordIds.map((keywordId) =>
++            tmdb.getKeywordDetails({ keywordId: Number(keywordId) })
++          )
++        )
++      )
++        .filter(
++          (result): result is PromiseFulfilledResult<TmdbKeyword | null> =>
++            result.status === 'fulfilled'
++        )
++        .map((result) => result.value)
++        .filter((keyword): keyword is TmdbKeyword => keyword !== null);
+     }
+ 
+     return res.status(200).json({
+-      page: data.page,
+-      totalPages: data.total_pages,
+-      totalResults: data.total_results,
++      page: page.page,
++      totalPages: page.totalPages,
++      totalResults: page.totalResults,
++      paginationIsEstimate: page.paginationIsEstimate,
+       keywords: keywordData,
+-      results: data.results.map((result) =>
++      results: page.results.map((result) =>
+         mapMovieResult(
+           result,
+           media.find(
+-            (req) =>
+-              req.tmdbId === result.id && req.mediaType === MediaType.MOVIE
++            (m) => m.tmdbId === result.id && m.mediaType === MediaType.MOVIE
+           )
+         )
+       ),
+@@ -419,73 +443,87 @@ discoverRoutes.get('/tv', async (req, res, next) => {
+   const tmdb = createTmdbWithRegionLanguage(req.user);
+ 
+   try {
+-    const query = TvApiQuerySchema.parse(req.query);
+-    const keywords = query.keywords;
+-    const excludeKeywords = query.excludeKeywords;
+-    const data = await tmdb.getDiscoverTv({
+-      page: Number(query.page),
+-      sortBy: query.sortBy,
+-      language: req.locale ?? query.language,
+-      genre: query.genre,
+-      network: query.network ? Number(query.network) : undefined,
+-      firstAirDateLte: query.firstAirDateLte
+-        ? new Date(query.firstAirDateLte).toISOString().split('T')[0]
+-        : undefined,
+-      firstAirDateGte: query.firstAirDateGte
+-        ? new Date(query.firstAirDateGte).toISOString().split('T')[0]
+-        : undefined,
+-      originalLanguage: query.language,
+-      keywords,
+-      excludeKeywords,
+-      withRuntimeGte: query.withRuntimeGte,
+-      withRuntimeLte: query.withRuntimeLte,
+-      voteAverageGte: query.voteAverageGte,
+-      voteAverageLte: query.voteAverageLte,
+-      voteCountGte: query.voteCountGte,
+-      voteCountLte: query.voteCountLte,
+-      watchProviders: query.watchProviders,
+-      watchRegion: query.watchRegion,
+-      withStatus: query.status,
+-      certification: query.certification,
+-      certificationGte: query.certificationGte,
+-      certificationLte: query.certificationLte,
+-      certificationCountry: query.certificationCountry,
+-    });
++    const filter = DiscoverFilterSchema.parse(req.query);
++    filter.sortBy = TvSortSchema.parse(filter.sortBy);
++
++    // Resolve language shorthand `server` to the configured ISO codes so
++    // include/exclude behave symmetrically. `all` or empty settings resolve
++    // to no codes, which means no filter is applied.
++    if (filter.language.include) {
++      filter.language.include = resolveServerLanguage(
++        filter.language.include,
++        req.user
++      );
++    }
++    if (filter.language.exclude) {
++      filter.language.exclude = resolveServerLanguage(
++        filter.language.exclude,
++        req.user
++      );
++    }
++
++    // Country codes are only needed when the request actually filters by
++    // country, so avoid the extra TMDB call in the common case.
++    const needsCountryCodes =
++      filter.country.include?.length || filter.country.exclude?.length;
++    const countryCodes = needsCountryCodes
++      ? await getAllCountryCodes(tmdb)
++      : [];
++    const plan = buildDiscoverPlan(filter, 'tv', countryCodes);
++
++    const page = await fillPage(
++      (p) =>
++        tmdb.getDiscoverTv({
++          ...(plan.discoverOptions as TmdbDiscoverTvParams),
++          page: p,
++          language: req.locale,
++          watchRegion: req.query.watchRegion as string | undefined,
++        }),
++      plan.postFilter,
++      Number(req.query.page) || 1
++    );
+ 
+     const media = await Media.getRelatedMedia(
+       req.user,
+-      data.results.map((result) => ({
++      page.results.map((result) => ({
+         tmdbId: result.id,
+         mediaType: MediaType.TV,
+       })),
+       { includeActiveRequest: true }
+     );
+ 
++    const keywordIds = [
++      ...(filter.keywords.include ?? []),
++      ...(filter.keywords.exclude ?? []),
++    ];
+     let keywordData: TmdbKeyword[] = [];
+-    if (keywords) {
+-      const splitKeywords = keywords.split(',');
+-
+-      const keywordResults = await Promise.all(
+-        splitKeywords.map(async (keywordId) => {
+-          return await tmdb.getKeywordDetails({ keywordId: Number(keywordId) });
+-        })
+-      );
+-
+-      keywordData = keywordResults.filter(
+-        (keyword): keyword is TmdbKeyword => keyword !== null
+-      );
++    if (keywordIds.length) {
++      keywordData = (
++        await Promise.allSettled(
++          keywordIds.map((keywordId) =>
++            tmdb.getKeywordDetails({ keywordId: Number(keywordId) })
++          )
++        )
++      )
++        .filter(
++          (result): result is PromiseFulfilledResult<TmdbKeyword | null> =>
++            result.status === 'fulfilled'
++        )
++        .map((result) => result.value)
++        .filter((keyword): keyword is TmdbKeyword => keyword !== null);
+     }
+ 
+     return res.status(200).json({
+-      page: data.page,
+-      totalPages: data.total_pages,
+-      totalResults: data.total_results,
++      page: page.page,
++      totalPages: page.totalPages,
++      totalResults: page.totalResults,
++      paginationIsEstimate: page.paginationIsEstimate,
+       keywords: keywordData,
+-      results: data.results.map((result) =>
++      results: page.results.map((result) =>
+         mapTvResult(
+           result,
+           media.find(
+-            (med) => med.tmdbId === result.id && med.mediaType === MediaType.TV
++            (m) => m.tmdbId === result.id && m.mediaType === MediaType.TV
+           )
+         )
+       ),
+diff --git a/src/components/Common/SlideCheckbox/index.tsx b/src/components/Common/SlideCheckbox/index.tsx
+index 49ce4391..4fb72b6a 100644
+--- a/src/components/Common/SlideCheckbox/index.tsx
++++ b/src/components/Common/SlideCheckbox/index.tsx
+@@ -8,16 +8,17 @@ const SlideCheckbox = ({ onClick, checked = false }: SlideCheckboxProps) => {
+     <span
+       role="checkbox"
+       tabIndex={0}
+-      aria-checked={false}
++      aria-checked={checked}
+       onClick={() => {
+         onClick();
+       }}
+       onKeyDown={(e) => {
+-        if (e.key === 'Enter' || e.key === 'Space') {
++        if (e.key === 'Enter' || e.key === ' ') {
++          e.preventDefault();
+           onClick();
+         }
+       }}
+-      className={`relative inline-flex h-5 w-10 flex-shrink-0 cursor-pointer items-center justify-center pt-2 focus:outline-none`}
++      className={`relative inline-flex h-5 w-10 flex-shrink-0 cursor-pointer items-center justify-center focus:outline-none`}
+     >
+       <span
+         aria-hidden="true"
+diff --git a/src/components/Discover/DiscoverMovies/index.tsx b/src/components/Discover/DiscoverMovies/index.tsx
+index b57364d3..e2c722a6 100644
+--- a/src/components/Discover/DiscoverMovies/index.tsx
++++ b/src/components/Discover/DiscoverMovies/index.tsx
+@@ -23,6 +23,8 @@ const messages = defineMessages('components.Discover.DiscoverMovies', {
+   discovermovies: 'Movies',
+   activefilters:
+     '{count, plural, one {# Active Filter} other {# Active Filters}}',
++  resultsFilteredHint:
++    'Some results may be hidden by your exclude filters — the total shown is an estimate.',
+   sortPopularityAsc: 'Popularity Ascending',
+   sortPopularityDesc: 'Popularity Descending',
+   sortReleaseDateAsc: 'Release Date Ascending',
+@@ -59,6 +61,7 @@ const DiscoverMovies = () => {
+     titles,
+     fetchMore,
+     error,
++    firstResultData,
+   } = useDiscover<MovieResult, unknown, FilterOptions>(
+     '/api/v1/discover/movies',
+     preparedFilters
+@@ -132,6 +135,11 @@ const DiscoverMovies = () => {
+           </div>
+         </div>
+       </div>
++      {firstResultData?.paginationIsEstimate && (
++        <div className="mb-4 flex items-center justify-between rounded-md border border-amber-700 bg-amber-900/30 px-4 py-2 text-sm text-amber-200">
++          <span>{intl.formatMessage(messages.resultsFilteredHint)}</span>
++        </div>
++      )}
+       <ListView
+         items={titles}
+         isEmpty={isEmpty}
+diff --git a/src/components/Discover/DiscoverTv/index.tsx b/src/components/Discover/DiscoverTv/index.tsx
+index 36f72bf8..73d1a4e6 100644
+--- a/src/components/Discover/DiscoverTv/index.tsx
++++ b/src/components/Discover/DiscoverTv/index.tsx
+@@ -23,6 +23,8 @@ const messages = defineMessages('components.Discover.DiscoverTv', {
+   discovertv: 'Series',
+   activefilters:
+     '{count, plural, one {# Active Filter} other {# Active Filters}}',
++  resultsFilteredHint:
++    'Some results may be hidden by your exclude filters — the total shown is an estimate.',
+   sortPopularityAsc: 'Popularity Ascending',
+   sortPopularityDesc: 'Popularity Descending',
+   sortFirstAirDateAsc: 'First Air Date Ascending',
+@@ -59,7 +61,8 @@ const DiscoverTv = () => {
+     titles,
+     fetchMore,
+     error,
+-  } = useDiscover<TvResult, never, FilterOptions>('/api/v1/discover/tv', {
++    firstResultData,
++  } = useDiscover<TvResult, unknown, FilterOptions>('/api/v1/discover/tv', {
+     ...preparedFilters,
+   });
+ 
+@@ -130,6 +133,11 @@ const DiscoverTv = () => {
+           </div>
+         </div>
+       </div>
++      {firstResultData?.paginationIsEstimate && (
++        <div className="mb-4 flex items-center justify-between rounded-md border border-amber-700 bg-amber-900/30 px-4 py-2 text-sm text-amber-200">
++          <span>{intl.formatMessage(messages.resultsFilteredHint)}</span>
++        </div>
++      )}
+       <ListView
+         items={titles}
+         isEmpty={isEmpty}
+diff --git a/src/components/Discover/FilterSlideover/index.tsx b/src/components/Discover/FilterSlideover/index.tsx
+index a20cb501..d3d18a20 100644
+--- a/src/components/Discover/FilterSlideover/index.tsx
++++ b/src/components/Discover/FilterSlideover/index.tsx
+@@ -1,11 +1,14 @@
+ import Button from '@app/components/Common/Button';
+ import MultiRangeSlider from '@app/components/Common/MultiRangeSlider';
++import SlideCheckbox from '@app/components/Common/SlideCheckbox';
+ import SlideOver from '@app/components/Common/SlideOver';
++import { FILTER_CAPABILITIES } from '@app/components/Discover/capabilities';
+ import type { FilterOptions } from '@app/components/Discover/constants';
+ import { countActiveFilters } from '@app/components/Discover/constants';
+ import LanguageSelector from '@app/components/LanguageSelector';
+ import {
+   CompanySelector,
++  CountrySelector,
+   GenreSelector,
+   KeywordSelector,
+   StatusSelector,
+@@ -20,6 +23,8 @@ import {
+ import defineMessages from '@app/utils/defineMessages';
+ import { XCircleIcon } from '@heroicons/react/24/outline';
+ import Datepicker from '@seerr-team/react-tailwindcss-datepicker';
++import type { DimensionKey } from '@server/discover/types';
++import { useEffect, useState } from 'react';
+ import { useIntl } from 'react-intl';
+ 
+ const messages = defineMessages('components.Discover.FilterSlideover', {
+@@ -33,8 +38,10 @@ const messages = defineMessages('components.Discover.FilterSlideover', {
+   studio: 'Studio',
+   genres: 'Genres',
+   keywords: 'Keywords',
+-  excludeKeywords: 'Exclude Keywords',
++  include: 'Included',
++  exclude: 'Excluded',
+   originalLanguage: 'Original Language',
++  country: 'Production Country',
+   runtimeText: '{minValue}-{maxValue} minute runtime',
+   ratingText: 'Ratings between {minValue} and {maxValue}',
+   clearfilters: 'Clear Active Filters',
+@@ -54,6 +61,55 @@ type FilterSlideoverProps = {
+   currentFilters: FilterOptions;
+ };
+ 
++/**
++ * Section heading with an optional slide switch to flip the section between
++ * include and exclude mode. Reuses the existing SlideCheckbox so the affordance
++ * matches the rest of the app rather than introducing a new control.
++ *
++ * Whether the toggle renders is driven by FILTER_CAPABILITIES: a dimension
++ * whose data source cannot exclude (e.g. watch providers) shows a plain
++ * heading with no toggle.
++ */
++const FilterSectionHeading = ({
++  title,
++  dimension,
++  type,
++  excludeMode,
++  onToggleExclude,
++}: {
++  title: string;
++  dimension: DimensionKey;
++  type: 'movie' | 'tv';
++  excludeMode: boolean;
++  onToggleExclude: (next: boolean) => void;
++}) => {
++  const intl = useIntl();
++  const canExclude = FILTER_CAPABILITIES[type][dimension].exclude;
++
++  // Dimensions that cannot exclude render a plain heading — no toggle.
++  if (!canExclude) {
++    return <span className="mb-1.5 block text-lg font-semibold">{title}</span>;
++  }
++
++  return (
++    <div className="mb-1.5 flex items-center justify-between">
++      <span className="text-lg font-semibold">{title}</span>
++      <span className="flex items-center gap-1.5 text-sm text-gray-400">
++        <span className={excludeMode ? 'text-indigo-400' : undefined}>
++          {intl.formatMessage(messages.exclude)}
++        </span>
++        <SlideCheckbox
++          checked={!excludeMode}
++          onClick={() => onToggleExclude(!excludeMode)}
++        />
++        <span className={!excludeMode ? 'text-indigo-400' : undefined}>
++          {intl.formatMessage(messages.include)}
++        </span>
++      </span>
++    </div>
++  );
++};
++
+ const FilterSlideover = ({
+   show,
+   onClose,
+@@ -65,11 +121,72 @@ const FilterSlideover = ({
+   const updateQueryParams = useUpdateQueryParams({});
+   const batchUpdateQueryParams = useBatchUpdateQueryParams({});
+ 
++  // Per-section include/exclude mode. Initialised from the URL: if an exclude
++  // param is present, the switch starts in exclude mode.
++  const [studioExclude, setStudioExclude] = useState(
++    !!currentFilters.excludeStudio
++  );
++  const [genreExclude, setGenreExclude] = useState(
++    !!currentFilters.excludeGenres
++  );
++  const [statusExclude, setStatusExclude] = useState(
++    !!currentFilters.excludeStatus
++  );
++  const [keywordExclude, setKeywordExclude] = useState(
++    !!currentFilters.excludeKeywords
++  );
++  const [languageExclude, setLanguageExclude] = useState(
++    !!currentFilters.excludeLanguages
++  );
++  const [countryExclude, setCountryExclude] = useState(
++    !!currentFilters.excludeCountries
++  );
++
++  // If the URL filters change underneath us (browser back/forward, parent
++  // re-render with different filters), keep the local exclude-mode switches
++  // in sync so the panel reflects the actual active param set.
++  useEffect(() => {
++    setStudioExclude(!!currentFilters.excludeStudio);
++    setGenreExclude(!!currentFilters.excludeGenres);
++    setStatusExclude(!!currentFilters.excludeStatus);
++    setKeywordExclude(!!currentFilters.excludeKeywords);
++    setLanguageExclude(!!currentFilters.excludeLanguages);
++    setCountryExclude(!!currentFilters.excludeCountries);
++  }, [currentFilters]);
++
+   const dateGte =
+     type === 'movie' ? 'primaryReleaseDateGte' : 'firstAirDateGte';
+   const dateLte =
+     type === 'movie' ? 'primaryReleaseDateLte' : 'firstAirDateLte';
+ 
++  /**
++   * Flip a section between include and exclude. Transfers the current value
++   * so the user doesn't need to re-type after toggling.
++   */
++  const toggleSection = (
++    section: {
++      include: keyof FilterOptions;
++      exclude: keyof FilterOptions;
++    },
++    next: boolean,
++    setLocal: (v: boolean) => void
++  ) => {
++    setLocal(next);
++    const includeVal = currentFilters[section.include];
++    const excludeVal = currentFilters[section.exclude];
++    if (next) {
++      batchUpdateQueryParams({
++        [section.include]: undefined,
++        [section.exclude]: includeVal || excludeVal || undefined,
++      });
++    } else {
++      batchUpdateQueryParams({
++        [section.include]: excludeVal || includeVal || undefined,
++        [section.exclude]: undefined,
++      });
++    }
++  };
++
+   return (
+     <SlideOver
+       show={show}
+@@ -132,231 +249,343 @@ const FilterSlideover = ({
+           </div>
+         </div>
+         {type === 'movie' && (
+-          <>
+-            <span className="text-lg font-semibold">
+-              {intl.formatMessage(messages.studio)}
+-            </span>
++          <div>
++            <FilterSectionHeading
++              title={intl.formatMessage(messages.studio)}
++              dimension="studio"
++              type={type}
++              excludeMode={studioExclude}
++              onToggleExclude={(next) =>
++                toggleSection(
++                  { include: 'studio', exclude: 'excludeStudio' },
++                  next,
++                  setStudioExclude
++                )
++              }
++            />
+             <CompanySelector
+-              defaultValue={currentFilters.studio}
++              defaultValue={
++                studioExclude
++                  ? currentFilters.excludeStudio
++                  : currentFilters.studio
++              }
+               onChange={(value) => {
+-                updateQueryParams('studio', value?.value.toString());
++                updateQueryParams(
++                  studioExclude ? 'excludeStudio' : 'studio',
++                  value?.value.toString()
++                );
+               }}
+             />
+-          </>
++          </div>
+         )}
+-        <span className="text-lg font-semibold">
+-          {intl.formatMessage(messages.genres)}
+-        </span>
+-        <GenreSelector
+-          type={type}
+-          defaultValue={currentFilters.genre}
+-          isMulti
+-          onChange={(value) => {
+-            updateQueryParams('genre', value?.map((v) => v.value).join(','));
+-          }}
+-        />
++        <div>
++          <FilterSectionHeading
++            title={intl.formatMessage(messages.genres)}
++            dimension="genres"
++            type={type}
++            excludeMode={genreExclude}
++            onToggleExclude={(next) =>
++              toggleSection(
++                { include: 'genre', exclude: 'excludeGenres' },
++                next,
++                setGenreExclude
++              )
++            }
++          />
++          <GenreSelector
++            type={type}
++            defaultValue={
++              genreExclude ? currentFilters.excludeGenres : currentFilters.genre
++            }
++            isMulti
++            onChange={(value) => {
++              updateQueryParams(
++                genreExclude ? 'excludeGenres' : 'genre',
++                value?.map((v) => v.value).join(',')
++              );
++            }}
++          />
++        </div>
+         {type === 'tv' && (
+-          <>
+-            <span className="text-lg font-semibold">
+-              {intl.formatMessage(messages.status)}
+-            </span>
++          <div>
++            <FilterSectionHeading
++              title={intl.formatMessage(messages.status)}
++              dimension="status"
++              type={type}
++              excludeMode={statusExclude}
++              onToggleExclude={(next) =>
++                toggleSection(
++                  { include: 'status', exclude: 'excludeStatus' },
++                  next,
++                  setStatusExclude
++                )
++              }
++            />
+             <StatusSelector
+-              defaultValue={currentFilters.status}
++              defaultValue={
++                statusExclude
++                  ? currentFilters.excludeStatus
++                  : currentFilters.status
++              }
+               isMulti
+               onChange={(value) => {
+                 updateQueryParams(
+-                  'status',
++                  statusExclude ? 'excludeStatus' : 'status',
+                   value?.map((v) => v.value).join('|')
+                 );
+               }}
+             />
+-          </>
++          </div>
+         )}
+-        <span className="text-lg font-semibold">
+-          {intl.formatMessage(messages.keywords)}
+-        </span>
+-        <KeywordSelector
+-          defaultValue={currentFilters.keywords}
+-          isMulti
+-          onChange={(value) => {
+-            updateQueryParams('keywords', value?.map((v) => v.value).join(','));
+-          }}
+-        />
+-        <span className="text-lg font-semibold">
+-          {intl.formatMessage(messages.excludeKeywords)}
+-        </span>
+-        <KeywordSelector
+-          defaultValue={currentFilters.excludeKeywords}
+-          isMulti
+-          onChange={(value) => {
+-            updateQueryParams(
+-              'excludeKeywords',
+-              value?.map((v) => v.value).join(',')
+-            );
+-          }}
+-        />
+-        <span className="text-lg font-semibold">
+-          {intl.formatMessage(messages.originalLanguage)}
+-        </span>
+-        <LanguageSelector
+-          value={currentFilters.language}
+-          serverValue={currentSettings.originalLanguage}
+-          isUserSettings
+-          setFieldValue={(_key, value) => {
+-            updateQueryParams('language', value);
+-          }}
+-        />
+-        <span className="text-lg font-semibold">
+-          {intl.formatMessage(messages.certification)}
+-        </span>
+-        <USCertificationSelector
+-          type={type}
+-          certification={currentFilters.certification}
+-          onChange={(params) => {
+-            batchUpdateQueryParams(params);
+-          }}
+-        />
+-        <span className="text-lg font-semibold">
+-          {intl.formatMessage(messages.runtime)}
+-        </span>
+-        <div className="relative z-0">
+-          <MultiRangeSlider
+-            min={0}
+-            max={400}
+-            onUpdateMin={(min) => {
+-              updateQueryParams(
+-                'withRuntimeGte',
+-                min !== 0 && Number(currentFilters.withRuntimeLte) !== 400
+-                  ? min.toString()
+-                  : undefined
+-              );
+-            }}
+-            onUpdateMax={(max) => {
++        <div>
++          <FilterSectionHeading
++            title={intl.formatMessage(messages.keywords)}
++            dimension="keywords"
++            type={type}
++            excludeMode={keywordExclude}
++            onToggleExclude={(next) =>
++              toggleSection(
++                { include: 'keywords', exclude: 'excludeKeywords' },
++                next,
++                setKeywordExclude
++              )
++            }
++          />
++          <KeywordSelector
++            defaultValue={
++              keywordExclude
++                ? currentFilters.excludeKeywords
++                : currentFilters.keywords
++            }
++            isMulti
++            onChange={(value) => {
+               updateQueryParams(
+-                'withRuntimeLte',
+-                max !== 400 && Number(currentFilters.withRuntimeGte) !== 0
+-                  ? max.toString()
+-                  : undefined
++                keywordExclude ? 'excludeKeywords' : 'keywords',
++                value?.map((v) => v.value).join(',')
+               );
+             }}
+-            defaultMaxValue={
+-              currentFilters.withRuntimeLte
+-                ? Number(currentFilters.withRuntimeLte)
+-                : undefined
+-            }
+-            defaultMinValue={
+-              currentFilters.withRuntimeGte
+-                ? Number(currentFilters.withRuntimeGte)
+-                : undefined
+-            }
+-            subText={intl.formatMessage(messages.runtimeText, {
+-              minValue: currentFilters.withRuntimeGte ?? 0,
+-              maxValue: currentFilters.withRuntimeLte ?? 400,
+-            })}
+           />
+         </div>
+-        <span className="text-lg font-semibold">
+-          {intl.formatMessage(messages.tmdbuserscore)}
+-        </span>
+-        <div className="relative z-0">
+-          <MultiRangeSlider
+-            min={1}
+-            max={10}
+-            defaultMaxValue={
+-              currentFilters.voteAverageLte
+-                ? Number(currentFilters.voteAverageLte)
+-                : undefined
++        <div>
++          <FilterSectionHeading
++            title={intl.formatMessage(messages.originalLanguage)}
++            dimension="language"
++            type={type}
++            excludeMode={languageExclude}
++            onToggleExclude={(next) =>
++              toggleSection(
++                { include: 'language', exclude: 'excludeLanguages' },
++                next,
++                setLanguageExclude
++              )
+             }
+-            defaultMinValue={
+-              currentFilters.voteAverageGte
+-                ? Number(currentFilters.voteAverageGte)
+-                : undefined
++          />
++          <LanguageSelector
++            value={
++              languageExclude
++                ? currentFilters.excludeLanguages
++                : currentFilters.language
+             }
+-            onUpdateMin={(min) => {
+-              updateQueryParams(
+-                'voteAverageGte',
+-                min !== 1 && Number(currentFilters.voteAverageLte) !== 10
+-                  ? min.toString()
+-                  : undefined
+-              );
+-            }}
+-            onUpdateMax={(max) => {
++            serverValue={currentSettings.originalLanguage}
++            isUserSettings
++            setFieldValue={(_key, value) => {
+               updateQueryParams(
+-                'voteAverageLte',
+-                max !== 10 && Number(currentFilters.voteAverageGte) !== 1
+-                  ? max.toString()
+-                  : undefined
++                languageExclude ? 'excludeLanguages' : 'language',
++                value
+               );
+             }}
+-            subText={intl.formatMessage(messages.ratingText, {
+-              minValue: currentFilters.voteAverageGte ?? 1,
+-              maxValue: currentFilters.voteAverageLte ?? 10,
+-            })}
+           />
+         </div>
+-        <span className="text-lg font-semibold">
+-          {intl.formatMessage(messages.tmdbuservotecount)}
+-        </span>
+-        <div className="relative z-0">
+-          <MultiRangeSlider
+-            min={0}
+-            max={1000}
+-            defaultMaxValue={
+-              currentFilters.voteCountLte
+-                ? Number(currentFilters.voteCountLte)
+-                : undefined
++        <div>
++          <FilterSectionHeading
++            title={intl.formatMessage(messages.country)}
++            dimension="country"
++            type={type}
++            excludeMode={countryExclude}
++            onToggleExclude={(next) =>
++              toggleSection(
++                { include: 'country', exclude: 'excludeCountries' },
++                next,
++                setCountryExclude
++              )
+             }
+-            defaultMinValue={
+-              currentFilters.voteCountGte
+-                ? Number(currentFilters.voteCountGte)
+-                : undefined
++          />
++          <CountrySelector
++            defaultValue={
++              countryExclude
++                ? currentFilters.excludeCountries
++                : currentFilters.country
+             }
+-            onUpdateMin={(min) => {
++            isMulti
++            onChange={(value) => {
+               updateQueryParams(
+-                'voteCountGte',
+-                min !== 0 && Number(currentFilters.voteCountLte) !== 1000
+-                  ? min.toString()
+-                  : undefined
++                countryExclude ? 'excludeCountries' : 'country',
++                value?.map((v) => v.value).join(',')
+               );
+             }}
+-            onUpdateMax={(max) => {
+-              updateQueryParams(
+-                'voteCountLte',
+-                max !== 1000 && Number(currentFilters.voteCountGte) !== 0
+-                  ? max.toString()
+-                  : undefined
+-              );
++          />
++        </div>
++        <div>
++          <span className="text-lg font-semibold">
++            {intl.formatMessage(messages.certification)}
++          </span>
++          <USCertificationSelector
++            type={type}
++            certification={currentFilters.certification}
++            onChange={(params) => {
++              batchUpdateQueryParams(params);
+             }}
+-            subText={intl.formatMessage(messages.voteCount, {
+-              minValue: currentFilters.voteCountGte ?? 0,
+-              maxValue: currentFilters.voteCountLte ?? 1000,
+-            })}
+           />
+         </div>
+-        <span className="text-lg font-semibold">
+-          {intl.formatMessage(messages.streamingservices)}
+-        </span>
+-        <WatchProviderSelector
+-          type={type}
+-          region={currentFilters.watchRegion}
+-          activeProviders={
+-            currentFilters.watchProviders?.split('|').map((v) => Number(v)) ??
+-            []
+-          }
+-          onChange={(region, providers) => {
+-            if (providers.length) {
+-              batchUpdateQueryParams({
+-                watchRegion: region,
+-                watchProviders: providers.join('|'),
+-              });
+-            } else {
+-              batchUpdateQueryParams({
+-                watchRegion: undefined,
+-                watchProviders: undefined,
+-              });
++        <div>
++          <span className="text-lg font-semibold">
++            {intl.formatMessage(messages.runtime)}
++          </span>
++          <div className="relative z-0">
++            <MultiRangeSlider
++              min={0}
++              max={400}
++              onUpdateMin={(min) => {
++                updateQueryParams(
++                  'withRuntimeGte',
++                  min !== 0 && Number(currentFilters.withRuntimeLte) !== 400
++                    ? min.toString()
++                    : undefined
++                );
++              }}
++              onUpdateMax={(max) => {
++                updateQueryParams(
++                  'withRuntimeLte',
++                  max !== 400 && Number(currentFilters.withRuntimeGte) !== 0
++                    ? max.toString()
++                    : undefined
++                );
++              }}
++              defaultMaxValue={
++                currentFilters.withRuntimeLte
++                  ? Number(currentFilters.withRuntimeLte)
++                  : undefined
++              }
++              defaultMinValue={
++                currentFilters.withRuntimeGte
++                  ? Number(currentFilters.withRuntimeGte)
++                  : undefined
++              }
++              subText={intl.formatMessage(messages.runtimeText, {
++                minValue: currentFilters.withRuntimeGte ?? 0,
++                maxValue: currentFilters.withRuntimeLte ?? 400,
++              })}
++            />
++          </div>
++        </div>
++        <div>
++          <span className="text-lg font-semibold">
++            {intl.formatMessage(messages.tmdbuserscore)}
++          </span>
++          <div className="relative z-0">
++            <MultiRangeSlider
++              min={1}
++              max={10}
++              defaultMaxValue={
++                currentFilters.voteAverageLte
++                  ? Number(currentFilters.voteAverageLte)
++                  : undefined
++              }
++              defaultMinValue={
++                currentFilters.voteAverageGte
++                  ? Number(currentFilters.voteAverageGte)
++                  : undefined
++              }
++              onUpdateMin={(min) => {
++                updateQueryParams(
++                  'voteAverageGte',
++                  min !== 1 && Number(currentFilters.voteAverageLte) !== 10
++                    ? min.toString()
++                    : undefined
++                );
++              }}
++              onUpdateMax={(max) => {
++                updateQueryParams(
++                  'voteAverageLte',
++                  max !== 10 && Number(currentFilters.voteAverageGte) !== 1
++                    ? max.toString()
++                    : undefined
++                );
++              }}
++              subText={intl.formatMessage(messages.ratingText, {
++                minValue: currentFilters.voteAverageGte ?? 1,
++                maxValue: currentFilters.voteAverageLte ?? 10,
++              })}
++            />
++          </div>
++        </div>
++        <div>
++          <span className="text-lg font-semibold">
++            {intl.formatMessage(messages.tmdbuservotecount)}
++          </span>
++          <div className="relative z-0">
++            <MultiRangeSlider
++              min={0}
++              max={1000}
++              defaultMaxValue={
++                currentFilters.voteCountLte
++                  ? Number(currentFilters.voteCountLte)
++                  : undefined
++              }
++              defaultMinValue={
++                currentFilters.voteCountGte
++                  ? Number(currentFilters.voteCountGte)
++                  : undefined
++              }
++              onUpdateMin={(min) => {
++                updateQueryParams(
++                  'voteCountGte',
++                  min !== 0 && Number(currentFilters.voteCountLte) !== 1000
++                    ? min.toString()
++                    : undefined
++                );
++              }}
++              onUpdateMax={(max) => {
++                updateQueryParams(
++                  'voteCountLte',
++                  max !== 1000 && Number(currentFilters.voteCountGte) !== 0
++                    ? max.toString()
++                    : undefined
++                );
++              }}
++              subText={intl.formatMessage(messages.voteCount, {
++                minValue: currentFilters.voteCountGte ?? 0,
++                maxValue: currentFilters.voteCountLte ?? 1000,
++              })}
++            />
++          </div>
++        </div>
++        <div>
++          <span className="mb-1.5 text-lg font-semibold">
++            {intl.formatMessage(messages.streamingservices)}
++          </span>
++          <WatchProviderSelector
++            type={type}
++            region={currentFilters.watchRegion}
++            activeProviders={
++              currentFilters.watchProviders?.split('|').map((v) => Number(v)) ??
++              []
+             }
+-          }}
+-        />
++            onChange={(region, providers) => {
++              if (providers.length) {
++                batchUpdateQueryParams({
++                  watchRegion: region,
++                  watchProviders: providers.join('|'),
++                });
++              } else {
++                batchUpdateQueryParams({
++                  watchRegion: undefined,
++                  watchProviders: undefined,
++                });
++              }
++            }}
++          />
++        </div>
+         <div className="pt-4">
+           <Button
+             className="w-full"
+diff --git a/src/components/Discover/capabilities.ts b/src/components/Discover/capabilities.ts
+new file mode 100644
+index 00000000..983929be
+--- /dev/null
++++ b/src/components/Discover/capabilities.ts
+@@ -0,0 +1,64 @@
++/**
++ * Capabilities matrix — the single source of truth for what the discover
++ * filter UI can do per (dimension, mediaType).
++ *
++ * The UI reads this table to decide two things:
++ *   1. Whether a section renders at all          → include || exclude
++ *   2. Whether the Included/Excluded toggle renders → exclude
++ *
++ * Every entry here must correspond to a real section in `FilterSlideover`.
++ * The `false` values exist because the underlying data source (TMDB's
++ * discover endpoint) makes the operation impossible — not because the feature
++ * is unfinished.
++ *
++ * Keys are `Record<DimensionKey, ...>`-enforced against the dimension
++ * registry, so adding a dimension there is a compile error here until the row
++ * is added.
++ */
++import type { DimensionKey } from '@server/discover/types';
++
++export type Capability = { include: boolean; exclude: boolean };
++
++export const FILTER_CAPABILITIES: {
++  movie: Record<DimensionKey, Capability>;
++  tv: Record<DimensionKey, Capability>;
++} = {
++  movie: {
++    genres: { include: true, exclude: true }, // TMDB: with_genres + without_genres
++    keywords: { include: true, exclude: true }, // TMDB: with_keywords + without_keywords
++    studio: { include: true, exclude: true }, // TMDB: with_companies + without_companies
++    watchProviders: {
++      include: true,
++      // TMDB exposes without_watch_providers, but discover only surfaces the
++      // include direction ("where can I watch this"). No toggle is rendered.
++      exclude: false,
++    },
++    language: { include: true, exclude: true }, // post-filtered on original_language
++    country: {
++      include: true, // TMDB: with_origin_country
++      exclude: true, // no without_origin_country; excluded via complement query
++    },
++    // Movies have no status field on the TMDB discover endpoint — the section
++    // is hidden entirely (both flags false).
++    status: { include: false, exclude: false },
++  },
++  tv: {
++    genres: { include: true, exclude: true },
++    keywords: { include: true, exclude: true },
++    // TV has no studio dimension — the section is hidden entirely.
++    studio: { include: false, exclude: false },
++    watchProviders: {
++      include: true,
++      exclude: false,
++    },
++    language: { include: true, exclude: true },
++    country: {
++      include: true, // TMDB: with_origin_country
++      exclude: true, // post-filtered on origin_country (present on TV list items)
++    },
++    status: {
++      include: true, // TMDB: with_status
++      exclude: true, // no without_status; excluded via complement query
++    },
++  },
++};
+diff --git a/src/components/Discover/constants.ts b/src/components/Discover/constants.ts
+index 4ce5e34f..957036ff 100644
+--- a/src/components/Discover/constants.ts
++++ b/src/components/Discover/constants.ts
+@@ -1,6 +1,7 @@
+ import defineMessages from '@app/utils/defineMessages';
++import { DiscoverFilterQuerySchema as QueryFilterOptions } from '@server/discover/schema';
+ import type { ParsedUrlQuery } from 'querystring';
+-import { z } from 'zod';
++import type { z } from 'zod';
+ 
+ type AvailableColors =
+   | 'black'
+@@ -90,33 +91,6 @@ export const sliderTitles = defineMessages('components.Discover', {
+   tmdbtvstreamingservices: 'TMDB TV Streaming Services',
+ });
+ 
+-export const QueryFilterOptions = z.object({
+-  sortBy: z.string().optional(),
+-  primaryReleaseDateGte: z.string().optional(),
+-  primaryReleaseDateLte: z.string().optional(),
+-  firstAirDateGte: z.string().optional(),
+-  firstAirDateLte: z.string().optional(),
+-  studio: z.string().optional(),
+-  genre: z.string().optional(),
+-  keywords: z.string().optional(),
+-  excludeKeywords: z.string().optional(),
+-  language: z.string().optional(),
+-  withRuntimeGte: z.string().optional(),
+-  withRuntimeLte: z.string().optional(),
+-  voteAverageGte: z.string().optional(),
+-  voteAverageLte: z.string().optional(),
+-  voteCountLte: z.string().optional(),
+-  voteCountGte: z.string().optional(),
+-  watchRegion: z.string().optional(),
+-  watchProviders: z.string().optional(),
+-  status: z.string().optional(),
+-  certification: z.string().optional(),
+-  certificationGte: z.string().optional(),
+-  certificationLte: z.string().optional(),
+-  certificationCountry: z.string().optional(),
+-  certificationMode: z.enum(['exact', 'range']).optional(),
+-});
+-
+ export type FilterOptions = z.infer<typeof QueryFilterOptions>;
+ 
+ export const prepareFilterValues = (
+@@ -166,6 +140,34 @@ export const prepareFilterValues = (
+     filterValues.excludeKeywords = values.excludeKeywords;
+   }
+ 
++  if (values.excludeGenres) {
++    filterValues.excludeGenres = values.excludeGenres;
++  }
++
++  if (values.excludeStudio) {
++    filterValues.excludeStudio = values.excludeStudio;
++  }
++
++  if (values.excludeWatchProviders) {
++    filterValues.excludeWatchProviders = values.excludeWatchProviders;
++  }
++
++  if (values.excludeLanguages) {
++    filterValues.excludeLanguages = values.excludeLanguages;
++  }
++
++  if (values.excludeStatus) {
++    filterValues.excludeStatus = values.excludeStatus;
++  }
++
++  if (values.country) {
++    filterValues.country = values.country;
++  }
++
++  if (values.excludeCountries) {
++    filterValues.excludeCountries = values.excludeCountries;
++  }
++
+   if (values.language) {
+     filterValues.language = values.language;
+   }
+diff --git a/src/components/Selector/index.tsx b/src/components/Selector/index.tsx
+index b83009d9..6f0fedeb 100644
+--- a/src/components/Selector/index.tsx
++++ b/src/components/Selector/index.tsx
+@@ -13,6 +13,7 @@ import type {
+   TmdbKeywordSearchResponse,
+ } from '@server/api/themoviedb/interfaces';
+ import type { UserResultsResponse } from '@server/interfaces/api/userInterfaces';
++import type { Region } from '@server/lib/settings';
+ import type {
+   Keyword,
+   ProductionCompany,
+@@ -36,12 +37,18 @@ const messages = defineMessages('components.Selector', {
+   showmore: 'Show More',
+   showless: 'Show Less',
+   searchStatus: 'Select status...',
++  searchCountries: 'Select countries…',
+   returningSeries: 'Returning Series',
+   planned: 'Planned',
+   inProduction: 'In Production',
+   ended: 'Ended',
+   canceled: 'Canceled',
+   pilot: 'Pilot',
++  allGenres: 'All Genres',
++  allStudios: 'All Studios',
++  allKeywords: '-',
++  allStatuses: 'All Statuses',
++  allCountries: 'All Production Countries',
+ });
+ 
+ type SingleVal = {
+@@ -134,7 +141,7 @@ export const CompanySelector = ({
+           : intl.formatMessage(messages.nooptions)
+       }
+       loadOptions={loadCompanyOptions}
+-      placeholder={intl.formatMessage(messages.searchStudios)}
++      placeholder={intl.formatMessage(messages.allStudios)}
+       onChange={(value) => {
+         // eslint-disable-next-line @typescript-eslint/no-explicit-any
+         onChange(value as any);
+@@ -207,7 +214,7 @@ export const GenreSelector = ({
+       isMulti={isMulti}
+       isDisabled={isDisabled}
+       loadOptions={loadGenreOptions}
+-      placeholder={intl.formatMessage(messages.searchGenres)}
++      placeholder={intl.formatMessage(messages.allGenres)}
+       onChange={(value) => {
+         // eslint-disable-next-line @typescript-eslint/no-explicit-any
+         onChange(value as any);
+@@ -278,7 +285,7 @@ export const StatusSelector = ({
+       isMulti={isMulti}
+       isDisabled={isDisabled}
+       loadOptions={loadStatusOptions}
+-      placeholder={intl.formatMessage(messages.searchStatus)}
++      placeholder={intl.formatMessage(messages.allStatuses)}
+       onChange={(value) => {
+         // eslint-disable-next-line @typescript-eslint/no-explicit-any
+         onChange(value as any);
+@@ -359,7 +366,7 @@ export const KeywordSelector = ({
+       }
+       value={selectedValue}
+       loadOptions={loadKeywordOptions}
+-      placeholder={intl.formatMessage(messages.searchKeywords)}
++      placeholder={intl.formatMessage(messages.allKeywords)}
+       onChange={(value) => {
+         setSelectedValue(value);
+         // eslint-disable-next-line @typescript-eslint/no-explicit-any
+@@ -633,4 +640,76 @@ export const UserSelector = ({
+   );
+ };
+ 
++type CountrySelectorProps = {
++  defaultValue?: string;
++  isMulti?: boolean;
++  isDisabled?: boolean;
++  onChange: (value: MultiValue<SingleVal> | null) => void;
++};
++
++export const CountrySelector = ({
++  defaultValue,
++  isMulti = true,
++  isDisabled,
++  onChange,
++}: CountrySelectorProps) => {
++  const intl = useIntl();
++  const [defaultDataValue, setDefaultDataValue] = useState<
++    { label: string; value: string }[] | null
++  >(null);
++
++  useEffect(() => {
++    const loadDefaultCountries = async (): Promise<void> => {
++      if (!defaultValue) {
++        setDefaultDataValue(null);
++        return;
++      }
++      const codes = defaultValue.split(',').filter(Boolean);
++      if (!codes.length) {
++        setDefaultDataValue(null);
++        return;
++      }
++      const response = await axios.get<Region[]>('/api/v1/regions');
++      const countryData = codes
++        .map((code) => response.data.find((r) => r.iso_3166_1 === code))
++        .filter((r): r is Region => !!r)
++        .map((r) => ({ label: r.english_name, value: r.iso_3166_1 }));
++      setDefaultDataValue(countryData);
++    };
++
++    loadDefaultCountries();
++  }, [defaultValue]);
++
++  const loadCountryOptions = async (inputValue: string) => {
++    const results = await axios.get<Region[]>('/api/v1/regions');
++    return results.data
++      .map((region) => ({
++        label: region.english_name,
++        value: region.iso_3166_1,
++      }))
++      .filter(({ label }) =>
++        label.toLowerCase().includes(inputValue.toLowerCase())
++      );
++  };
++
++  return (
++    <AsyncSelect
++      key={`country-select-${defaultDataValue}`}
++      className="react-select-container"
++      classNamePrefix="react-select"
++      defaultValue={isMulti ? defaultDataValue : defaultDataValue?.[0]}
++      defaultOptions
++      cacheOptions
++      isMulti={isMulti}
++      isDisabled={isDisabled}
++      loadOptions={loadCountryOptions}
++      placeholder={intl.formatMessage(messages.allCountries)}
++      onChange={(value) => {
++        // eslint-disable-next-line @typescript-eslint/no-explicit-any
++        onChange(value as any);
++      }}
++    />
++  );
++};
++
+ export { default as USCertificationSelector } from './USCertificationSelector';
+diff --git a/src/hooks/useDiscover.ts b/src/hooks/useDiscover.ts
+index 53259dbc..8cdbf6e6 100644
+--- a/src/hooks/useDiscover.ts
++++ b/src/hooks/useDiscover.ts
+@@ -12,6 +12,7 @@ export interface BaseSearchResult<T> {
+   totalResults: number;
+   totalPages: number;
+   results: T[];
++  paginationIsEstimate?: boolean;
+ }
+ 
+ interface BaseMedia {
+diff --git a/src/hooks/useUpdateQueryParams.ts b/src/hooks/useUpdateQueryParams.ts
+index 7b991267..5cb5f322 100644
+--- a/src/hooks/useUpdateQueryParams.ts
++++ b/src/hooks/useUpdateQueryParams.ts
+@@ -67,7 +67,23 @@ export const mergeQueryString = (
+   router: NextRouter,
+   query: ParsedUrlQuery
+ ): MergedQueryString => {
+-  const cleanedQuery = filterQueryString(router, router.query);
++  // Use router.asPath instead of router.query so consecutive updates build on
++  // the URL that is already in the address bar. router.query lags behind
++  // pending router.replace/ push calls, which caused rapid filter changes to
++  // overwrite each other instead of merging.
++  const asPathQuery = router.asPath.includes('?')
++    ? router.asPath.split('?')[1].split('#')[0]
++    : '';
++  const currentQuery: ParsedUrlQuery = {};
++
++  if (asPathQuery) {
++    const params = new URLSearchParams(asPathQuery);
++    params.forEach((value, key) => {
++      currentQuery[key] = value;
++    });
++  }
++
++  const cleanedQuery = filterQueryString(router, currentQuery);
+ 
+   const mergedQuery = Object.assign({}, cleanedQuery, query);
+ 
+diff --git a/src/i18n/locale/en.json b/src/i18n/locale/en.json
+index 4a1a0eec..8dc73ae4 100644
+--- a/src/i18n/locale/en.json
++++ b/src/i18n/locale/en.json
+@@ -52,6 +52,7 @@
+   "components.Discover.DiscoverMovieLanguage.languageMovies": "{language} Movies",
+   "components.Discover.DiscoverMovies.activefilters": "{count, plural, one {# Active Filter} other {# Active Filters}}",
+   "components.Discover.DiscoverMovies.discovermovies": "Movies",
++  "components.Discover.DiscoverMovies.resultsFilteredHint": "Some results may be hidden by your exclude filters — the total shown is an estimate.",
+   "components.Discover.DiscoverMovies.sortPopularityAsc": "Popularity Ascending",
+   "components.Discover.DiscoverMovies.sortPopularityDesc": "Popularity Descending",
+   "components.Discover.DiscoverMovies.sortReleaseDateAsc": "Release Date Ascending",
+@@ -68,6 +69,7 @@
+   "components.Discover.DiscoverStudio.studioMovies": "{studio} Movies",
+   "components.Discover.DiscoverTv.activefilters": "{count, plural, one {# Active Filter} other {# Active Filters}}",
+   "components.Discover.DiscoverTv.discovertv": "Series",
++  "components.Discover.DiscoverTv.resultsFilteredHint": "Some results may be hidden by your exclude filters — the total shown is an estimate.",
+   "components.Discover.DiscoverTv.sortFirstAirDateAsc": "First Air Date Ascending",
+   "components.Discover.DiscoverTv.sortFirstAirDateDesc": "First Air Date Descending",
+   "components.Discover.DiscoverTv.sortPopularityAsc": "Popularity Ascending",
+@@ -84,11 +86,13 @@
+   "components.Discover.FilterSlideover.activefilters": "{count, plural, one {# Active Filter} other {# Active Filters}}",
+   "components.Discover.FilterSlideover.certification": "Content Rating",
+   "components.Discover.FilterSlideover.clearfilters": "Clear Active Filters",
+-  "components.Discover.FilterSlideover.excludeKeywords": "Exclude Keywords",
++  "components.Discover.FilterSlideover.country": "Production Country",
++  "components.Discover.FilterSlideover.exclude": "Excluded",
+   "components.Discover.FilterSlideover.filters": "Filters",
+   "components.Discover.FilterSlideover.firstAirDate": "First Air Date",
+   "components.Discover.FilterSlideover.from": "From",
+   "components.Discover.FilterSlideover.genres": "Genres",
++  "components.Discover.FilterSlideover.include": "Included",
+   "components.Discover.FilterSlideover.keywords": "Keywords",
+   "components.Discover.FilterSlideover.originalLanguage": "Original Language",
+   "components.Discover.FilterSlideover.ratingText": "Ratings between {minValue} and {maxValue}",
+@@ -627,6 +631,11 @@
+   "components.Selector.CertificationSelector.selectCertification": "Select a certification",
+   "components.Selector.CertificationSelector.selectCountry": "Select a country",
+   "components.Selector.CertificationSelector.starttyping": "Starting typing to search.",
++  "components.Selector.allCountries": "All Production Countries",
++  "components.Selector.allGenres": "All Genres",
++  "components.Selector.allKeywords": "-",
++  "components.Selector.allStatuses": "All Statuses",
++  "components.Selector.allStudios": "All Studios",
+   "components.Selector.canceled": "Canceled",
+   "components.Selector.ended": "Ended",
+   "components.Selector.inProduction": "In Production",
+@@ -634,6 +643,7 @@
+   "components.Selector.pilot": "Pilot",
+   "components.Selector.planned": "Planned",
+   "components.Selector.returningSeries": "Returning Series",
++  "components.Selector.searchCountries": "Select countries…",
+   "components.Selector.searchGenres": "Select genres…",
+   "components.Selector.searchKeywords": "Search keywords…",
+   "components.Selector.searchStatus": "Select status...",
+-- 
+2.54.0 (Apple Git-157)
+
