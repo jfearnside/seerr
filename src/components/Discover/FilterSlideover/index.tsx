@@ -6,6 +6,7 @@ import { countActiveFilters } from '@app/components/Discover/constants';
 import LanguageSelector from '@app/components/LanguageSelector';
 import {
   CompanySelector,
+  CountrySelector,
   GenreSelector,
   KeywordSelector,
   StatusSelector,
@@ -35,6 +36,7 @@ const messages = defineMessages('components.Discover.FilterSlideover', {
   keywords: 'Keywords',
   excludeKeywords: 'Exclude Keywords',
   originalLanguage: 'Original Language',
+  originCountry: 'Country of Origin',
   runtimeText: '{minValue}-{maxValue} minute runtime',
   ratingText: 'Ratings between {minValue} and {maxValue}',
   clearfilters: 'Clear Active Filters',
@@ -204,6 +206,18 @@ const FilterSlideover = ({
           isUserSettings
           setFieldValue={(_key, value) => {
             updateQueryParams('language', value);
+          }}
+        />
+        <span className="text-lg font-semibold">
+          {intl.formatMessage(messages.originCountry)}
+        </span>
+        <CountrySelector
+          defaultValue={currentFilters.originCountry}
+          onChange={(value) => {
+            updateQueryParams(
+              'originCountry',
+              value?.map((v) => v.value).join('|')
+            );
           }}
         />
         <span className="text-lg font-semibold">

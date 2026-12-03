@@ -5757,6 +5757,12 @@ paths:
             example: US
           description: Country code for the certification system (e.g., US, GB, CA)
         - in: query
+          name: originCountry
+          schema:
+            type: string
+            example: GB|IE
+          description: ISO 3166-1 country codes of origin, separated by | (any match)
+        - in: query
           name: certificationMode
           schema:
             type: string
@@ -6087,6 +6093,12 @@ paths:
             type: string
             example: US
           description: Country code for the certification system (e.g., US, GB, CA)
+        - in: query
+          name: originCountry
+          schema:
+            type: string
+            example: GB|IE
+          description: ISO 3166-1 country codes of origin, separated by | (any match)
         - in: query
           name: certificationMode
           schema:

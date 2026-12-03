@@ -13,6 +13,7 @@ import type {
   TmdbKeywordSearchResponse,
 } from '@server/api/themoviedb/interfaces';
 import type { UserResultsResponse } from '@server/interfaces/api/userInterfaces';
+import type { Region } from '@server/lib/settings';
 import type {
   Keyword,
   ProductionCompany,
@@ -23,6 +24,7 @@ import orderBy from 'lodash/orderBy';
 import { useEffect, useMemo, useState } from 'react';
 import { useIntl } from 'react-intl';
 import type { MultiValue, SingleValue } from 'react-select';
+import Select from 'react-select';
 import AsyncSelect from 'react-select/async';
 import useSWR from 'swr';
 
@@ -36,6 +38,7 @@ const messages = defineMessages('components.Selector', {
   showmore: 'Show More',
   showless: 'Show Less',
   searchStatus: 'Select status...',
+  searchCountries: 'Select countries…',
   returningSeries: 'Returning Series',
   planned: 'Planned',
   inProduction: 'In Production',
@@ -282,6 +285,60 @@ export const StatusSelector = ({
       onChange={(value) => {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         onChange(value as any);
+      }}
+    />
+  );
+};
+
+type CountryOption = {
+  label: string;
+  value: string;
+};
+
+type CountrySelectorProps = {
+  defaultValue?: string;
+  onChange: (value: MultiValue<CountryOption> | null) => void;
+};
+
+export const CountrySelector = ({
+  defaultValue,
+  onChange,
+}: CountrySelectorProps) => {
+  const intl = useIntl();
+  const { data: regions } = useSWR<Region[]>('/api/v1/regions');
+
+  const options = useMemo(
+    () =>
+      orderBy(
+        (regions ?? []).map((region) => ({
+          value: region.iso_3166_1,
+          label:
+            intl.formatDisplayName(region.iso_3166_1, {
+              type: 'region',
+              fallback: 'none',
+            }) ?? region.english_name,
+        })),
+        'label'
+      ),
+    [intl, regions]
+  );
+
+  const selectedOptions = useMemo(() => {
+    const codes = defaultValue ? defaultValue.split('|') : [];
+    return options.filter((option) => codes.includes(option.value));
+  }, [defaultValue, options]);
+
+  return (
+    <Select
+      className="react-select-container"
+      classNamePrefix="react-select"
+      isMulti
+      isLoading={!regions}
+      options={options}
+      value={selectedOptions}
+      placeholder={intl.formatMessage(messages.searchCountries)}
+      onChange={(value) => {
+        onChange(value);
       }}
     />
   );

@@ -109,6 +109,7 @@ interface DiscoverMovieOptions {
   certificationGte?: string;
   certificationLte?: string;
   certificationCountry?: string;
+  originCountry?: string;
 }
 
 interface DiscoverTvOptions {
@@ -136,6 +137,7 @@ interface DiscoverTvOptions {
   certificationGte?: string;
   certificationLte?: string;
   certificationCountry?: string;
+  originCountry?: string;
 }
 
 const TV_DETAILS_TTL = 43200;
@@ -702,6 +704,7 @@ class TheMovieDb extends ExternalAPI implements TvShowProvider {
     certificationGte,
     certificationLte,
     certificationCountry,
+    originCountry,
   }: DiscoverMovieOptions = {}): Promise<TmdbSearchMovieResponse> => {
     try {
       const defaultFutureDate = new Date(
@@ -754,6 +757,7 @@ class TheMovieDb extends ExternalAPI implements TvShowProvider {
           'certification.gte': certificationGte,
           'certification.lte': certificationLte,
           certification_country: certificationCountry,
+          with_origin_country: originCountry,
         },
       });
 
@@ -790,6 +794,7 @@ class TheMovieDb extends ExternalAPI implements TvShowProvider {
     certificationGte,
     certificationLte,
     certificationCountry,
+    originCountry,
   }: DiscoverTvOptions = {}): Promise<TmdbSearchTvResponse> => {
     try {
       const defaultFutureDate = new Date(
@@ -842,6 +847,7 @@ class TheMovieDb extends ExternalAPI implements TvShowProvider {
           'certification.gte': certificationGte,
           'certification.lte': certificationLte,
           certification_country: certificationCountry,
+          with_origin_country: originCountry,
         },
       });
 
