@@ -1,0 +1,88 @@
+From f74ad32fbf41865c1f32aea5d168b965dcbf5acd Mon Sep 17 00:00:00 2001
+From: John Fearnside <29286841+jfearnside@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 19:17:16 -0700
+Subject: [PATCH 5/9] feat(discover): select all / clear all for watch
+ providers (port of seerr-team/seerr#3584)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/components/Selector/index.tsx | 24 ++++++++++++++++++++++++
+ src/i18n/locale/en.json           |  2 ++
+ 2 files changed, 26 insertions(+)
+
+diff --git a/src/components/Selector/index.tsx b/src/components/Selector/index.tsx
+index fa18edb7..5b895e7c 100644
+--- a/src/components/Selector/index.tsx
++++ b/src/components/Selector/index.tsx
+@@ -1,3 +1,4 @@
++import Button from '@app/components/Common/Button';
+ import CachedImage from '@app/components/Common/CachedImage';
+ import { SmallLoadingSpinner } from '@app/components/Common/LoadingSpinner';
+ import Tooltip from '@app/components/Common/Tooltip';
+@@ -58,6 +59,8 @@ const messages = defineMessages('components.Selector', {
+   talkShow: 'Talk Show',
+   video: 'Video',
+   allCountries: 'All Production Countries',
++  selectAll: 'Select All',
++  clearAll: 'Clear All',
+ });
+ 
+ type SingleVal = {
+@@ -484,6 +487,9 @@ export const WatchProviderSelector = ({
+ 
+   const initialProviders = orderedData.slice(0, 24);
+   const otherProviders = orderedData.slice(24);
++  const allSelected =
++    orderedData.length > 0 &&
++    orderedData.every((provider) => activeProvider.includes(provider.id));
+ 
+   return (
+     <>
+@@ -503,6 +509,24 @@ export const WatchProviderSelector = ({
+         <SmallLoadingSpinner />
+       ) : (
+         <div className="grid">
++          <div className="mb-4 flex justify-start gap-2 py-2">
++            <Button
++              type="button"
++              buttonSize="sm"
++              disabled={orderedData.length === 0 || allSelected}
++              onClick={() => setActiveProvider(orderedData.map((p) => p.id))}
++            >
++              {intl.formatMessage(messages.selectAll)}
++            </Button>
++            <Button
++              type="button"
++              buttonSize="sm"
++              disabled={activeProvider.length === 0}
++              onClick={() => setActiveProvider([])}
++            >
++              {intl.formatMessage(messages.clearAll)}
++            </Button>
++          </div>
+           <div className="provider-icons grid gap-2">
+             {initialProviders.map((provider) => {
+               const isActive = activeProvider.includes(provider.id);
+diff --git a/src/i18n/locale/en.json b/src/i18n/locale/en.json
+index 08b9c7b9..0cbeeb5b 100644
+--- a/src/i18n/locale/en.json
++++ b/src/i18n/locale/en.json
+@@ -640,6 +640,7 @@
+   "components.Selector.allStudios": "All Studios",
+   "components.Selector.canceled": "Canceled",
+   "components.Selector.documentary": "Documentary",
++  "components.Selector.clearAll": "Clear All",
+   "components.Selector.ended": "Ended",
+   "components.Selector.inProduction": "In Production",
+   "components.Selector.miniseries": "Miniseries",
+@@ -656,6 +657,7 @@
+   "components.Selector.searchStatus": "Select status...",
+   "components.Selector.searchStudios": "Search studios…",
+   "components.Selector.searchUsers": "Select users…",
++  "components.Selector.selectAll": "Select All",
+   "components.Selector.showless": "Show Less",
+   "components.Selector.showmore": "Show More",
+   "components.Selector.starttyping": "Starting typing to search.",
+-- 
+2.54.0 (Apple Git-157)
+

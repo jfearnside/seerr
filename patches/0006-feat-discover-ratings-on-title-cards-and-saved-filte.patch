@@ -1,0 +1,530 @@
+From 8819cbe9c7c2ea0c60e218e271ee179dc2d5cc9f Mon Sep 17 00:00:00 2001
+From: John Fearnside <29286841+jfearnside@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 19:17:57 -0700
+Subject: [PATCH 6/9] feat(discover): ratings on title cards and saved filters
+
+Ports seerr-team/seerr#3154 (ratings on media cards) and
+seerr-team/seerr#3219 (save active filters).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ server/api/ratings.ts                         |  26 +++
+ server/routes/movie.ts                        |  51 ++++--
+ .../Discover/FilterSlideover/index.tsx        |  29 ++-
+ src/components/TitleCard/TitleCardRatings.tsx | 167 ++++++++++++++++++
+ src/components/TitleCard/index.tsx            |  12 +-
+ src/hooks/useSavedFilters.ts                  |  69 ++++++++
+ src/i18n/locale/en.json                       |   8 +
+ 7 files changed, 345 insertions(+), 17 deletions(-)
+ create mode 100644 src/components/TitleCard/TitleCardRatings.tsx
+ create mode 100644 src/hooks/useSavedFilters.ts
+
+diff --git a/server/api/ratings.ts b/server/api/ratings.ts
+index 1fe1354c..dd939b23 100644
+--- a/server/api/ratings.ts
++++ b/server/api/ratings.ts
+@@ -5,3 +5,29 @@ export interface RatingResponse {
+   rt?: RTRating;
+   imdb?: IMDBRating;
+ }
++
++export const combineMovieRatingResults = (
++  rtResult: PromiseSettledResult<RTRating | null>,
++  imdbResult: PromiseSettledResult<IMDBRating | null>,
++  imdbAttempted: boolean
++): {
++  ratings: RatingResponse;
++  allProvidersFailed: boolean;
++} => {
++  const ratings: RatingResponse = {
++    ...(rtResult.status === 'fulfilled' && rtResult.value
++      ? { rt: rtResult.value }
++      : {}),
++    ...(imdbResult.status === 'fulfilled' && imdbResult.value
++      ? { imdb: imdbResult.value }
++      : {}),
++  };
++  const providerResults = imdbAttempted ? [rtResult, imdbResult] : [rtResult];
++
++  return {
++    ratings,
++    allProvidersFailed: providerResults.every(
++      (result) => result.status === 'rejected'
++    ),
++  };
++};
+diff --git a/server/routes/movie.ts b/server/routes/movie.ts
+index affd2d54..d40d6f07 100644
+--- a/server/routes/movie.ts
++++ b/server/routes/movie.ts
+@@ -1,6 +1,6 @@
+ import IMDBRadarrProxy from '@server/api/rating/imdbRadarrProxy';
+ import RottenTomatoes from '@server/api/rating/rottentomatoes';
+-import { type RatingResponse } from '@server/api/ratings';
++import { combineMovieRatingResults } from '@server/api/ratings';
+ import TheMovieDb from '@server/api/themoviedb';
+ import { MediaType } from '@server/constants/media';
+ import { getRepository } from '@server/datasource';
+@@ -203,28 +203,51 @@ movieRoutes.get('/:id/ratingscombined', async (req, res, next) => {
+       movieId: Number(req.params.id),
+     });
+ 
+-    const rtratings = await rtapi.getMovieRatings(
+-      movie.title,
+-      Number(movie.release_date.slice(0, 4))
++    const [rtResult, imdbResult] = await Promise.allSettled([
++      rtapi.getMovieRatings(
++        movie.title,
++        Number(movie.release_date.slice(0, 4))
++      ),
++      movie.imdb_id
++        ? imdbApi.getMovieRatings(movie.imdb_id)
++        : Promise.resolve(null),
++    ]);
++
++    const providerResults = movie.imdb_id ? [rtResult, imdbResult] : [rtResult];
++
++    providerResults.forEach((result) => {
++      if (result.status === 'rejected') {
++        logger.debug('A movie ratings provider request failed', {
++          label: 'API',
++          errorMessage:
++            result.reason instanceof Error
++              ? result.reason.message
++              : String(result.reason),
++          movieId: req.params.id,
++        });
++      }
++    });
++
++    const { ratings, allProvidersFailed } = combineMovieRatingResults(
++      rtResult,
++      imdbResult,
++      Boolean(movie.imdb_id)
+     );
+ 
+-    let imdbRatings;
+-    if (movie.imdb_id) {
+-      imdbRatings = await imdbApi.getMovieRatings(movie.imdb_id);
+-    }
++    if (!ratings.rt && !ratings.imdb) {
++      if (allProvidersFailed) {
++        return next({
++          status: 500,
++          message: 'Unable to retrieve movie ratings.',
++        });
++      }
+ 
+-    if (!rtratings && !imdbRatings) {
+       return next({
+         status: 404,
+         message: 'No ratings found.',
+       });
+     }
+ 
+-    const ratings: RatingResponse = {
+-      ...(rtratings ? { rt: rtratings } : {}),
+-      ...(imdbRatings ? { imdb: imdbRatings } : {}),
+-    };
+-
+     return res.status(200).json(ratings);
+   } catch (e) {
+     logger.debug('Something went wrong retrieving movie ratings', {
+diff --git a/src/components/Discover/FilterSlideover/index.tsx b/src/components/Discover/FilterSlideover/index.tsx
+index 21017def..8784aa58 100644
+--- a/src/components/Discover/FilterSlideover/index.tsx
++++ b/src/components/Discover/FilterSlideover/index.tsx
+@@ -16,13 +16,14 @@ import {
+   USCertificationSelector,
+   WatchProviderSelector,
+ } from '@app/components/Selector';
++import useSavedFilters from '@app/hooks/useSavedFilters';
+ import useSettings from '@app/hooks/useSettings';
+ import {
+   useBatchUpdateQueryParams,
+   useUpdateQueryParams,
+ } from '@app/hooks/useUpdateQueryParams';
+ import defineMessages from '@app/utils/defineMessages';
+-import { XCircleIcon } from '@heroicons/react/24/outline';
++import { BookmarkSquareIcon, XCircleIcon } from '@heroicons/react/24/outline';
+ import Datepicker from '@seerr-team/react-tailwindcss-datepicker';
+ import type { DimensionKey } from '@server/discover/types';
+ import { useEffect, useState } from 'react';
+@@ -54,6 +55,7 @@ const messages = defineMessages('components.Discover.FilterSlideover', {
+   status: 'Status',
+   showType: 'Show Type',
+   certification: 'Content Rating',
++  saveActiveFilters: 'Save Active Filters',
+ });
+ 
+ // TMDB vote counts run into the tens of thousands for well-known titles;
+@@ -126,6 +128,16 @@ const FilterSlideover = ({
+   const { currentSettings } = useSettings();
+   const updateQueryParams = useUpdateQueryParams({});
+   const batchUpdateQueryParams = useBatchUpdateQueryParams({});
++  const { saveFilters, getSavedFilters, removeSavedFilters } =
++    useSavedFilters(type);
++
++  useEffect(() => {
++    const savedFilters = getSavedFilters();
++    if (savedFilters && Object.keys(currentFilters).length === 0) {
++      batchUpdateQueryParams(savedFilters);
++    }
++    // eslint-disable-next-line react-hooks/exhaustive-deps
++  }, []);
+ 
+   // Per-section include/exclude mode. Initialised from the URL: if an exclude
+   // param is present, the switch starts in exclude mode.
+@@ -640,7 +652,19 @@ const FilterSlideover = ({
+             }}
+           />
+         </div>
+-        <div className="pt-4">
++        <div className="flex flex-col gap-2 pt-4">
++          <Button
++            className="w-full"
++            buttonType="primary"
++            disabled={Object.keys(currentFilters).length === 0}
++            onClick={() => {
++              saveFilters(currentFilters);
++              onClose();
++            }}
++          >
++            <BookmarkSquareIcon />
++            <span>{intl.formatMessage(messages.saveActiveFilters)}</span>
++          </Button>
+           <Button
+             className="w-full"
+             disabled={Object.keys(currentFilters).length === 0}
+@@ -652,6 +676,7 @@ const FilterSlideover = ({
+                 copyCurrent[k] = undefined;
+               });
+               batchUpdateQueryParams(copyCurrent);
++              removeSavedFilters();
+               onClose();
+             }}
+           >
+diff --git a/src/components/TitleCard/TitleCardRatings.tsx b/src/components/TitleCard/TitleCardRatings.tsx
+new file mode 100644
+index 00000000..edbe64bf
+--- /dev/null
++++ b/src/components/TitleCard/TitleCardRatings.tsx
+@@ -0,0 +1,167 @@
++import RTAudFresh from '@app/assets/rt_aud_fresh.svg';
++import RTAudRotten from '@app/assets/rt_aud_rotten.svg';
++import RTFresh from '@app/assets/rt_fresh.svg';
++import RTRotten from '@app/assets/rt_rotten.svg';
++import ImdbLogo from '@app/assets/services/imdb.svg';
++import TmdbLogo from '@app/assets/services/tmdb.svg';
++import defineMessages from '@app/utils/defineMessages';
++import type { RTRating } from '@server/api/rating/rottentomatoes';
++import type { RatingResponse } from '@server/api/ratings';
++import type { MediaType } from '@server/models/Search';
++import { useEffect, useState } from 'react';
++import { useIntl } from 'react-intl';
++import useSWR from 'swr';
++
++interface TitleCardRatingsProps {
++  id: number;
++  mediaType: MediaType;
++  userScore?: number;
++  visible: boolean;
++}
++
++const RATINGS_REQUEST_DELAY_MS = 300;
++
++const messages = defineMessages('components.TitleCard.TitleCardRatings', {
++  ratings: 'Ratings',
++  rottenTomatoesAudienceScore: 'Rotten Tomatoes Audience Score',
++  rottenTomatoesCriticsScore: 'Rotten Tomatoes Critics Score',
++  imdbUserScore: 'IMDb User Score',
++  tmdbUserScore: 'TMDB User Score',
++});
++
++const TitleCardRatings = ({
++  id,
++  mediaType,
++  userScore,
++  visible,
++}: TitleCardRatingsProps) => {
++  const intl = useIntl();
++  const [ratingsRequested, setRatingsRequested] = useState(false);
++
++  useEffect(() => {
++    if (!visible || ratingsRequested) {
++      return;
++    }
++
++    const timeout = setTimeout(() => {
++      setRatingsRequested(true);
++    }, RATINGS_REQUEST_DELAY_MS);
++
++    return () => clearTimeout(timeout);
++  }, [ratingsRequested, visible]);
++
++  const { data: movieRatings } = useSWR<RatingResponse>(
++    ratingsRequested && mediaType === 'movie'
++      ? `/api/v1/movie/${id}/ratingscombined`
++      : null,
++    {
++      revalidateOnFocus: false,
++      shouldRetryOnError: false,
++    }
++  );
++  const { data: tvRatings } = useSWR<RTRating>(
++    ratingsRequested && mediaType === 'tv' ? `/api/v1/tv/${id}/ratings` : null,
++    {
++      revalidateOnFocus: false,
++      shouldRetryOnError: false,
++    }
++  );
++
++  const rtRating =
++    mediaType === 'movie'
++      ? movieRatings?.rt
++      : mediaType === 'tv'
++        ? tvRatings
++        : undefined;
++  const imdbRating = movieRatings?.imdb;
++  const hasRtAudienceScore =
++    typeof rtRating?.audienceScore === 'number' &&
++    rtRating.audienceRating !== undefined;
++  const hasRtCriticsScore =
++    !hasRtAudienceScore &&
++    typeof rtRating?.criticsScore === 'number' &&
++    rtRating.criticsRating !== undefined;
++  const hasImdbScore = typeof imdbRating?.criticsScore === 'number';
++  const hasTmdbScore = typeof userScore === 'number' && userScore > 0;
++
++  if (
++    !hasRtAudienceScore &&
++    !hasRtCriticsScore &&
++    !hasImdbScore &&
++    !hasTmdbScore
++  ) {
++    return null;
++  }
++
++  return (
++    <div
++      className="mt-1 flex min-h-4 min-w-0 items-center gap-1 whitespace-nowrap text-[10px] font-medium md:gap-2 md:text-xs"
++      aria-label={intl.formatMessage(messages.ratings)}
++    >
++      {hasRtAudienceScore && (
++        <span className="flex min-w-0 items-center gap-0.5 md:gap-1">
++          <span className="sr-only">
++            {intl.formatMessage(messages.rottenTomatoesAudienceScore)}:{' '}
++          </span>
++          {rtRating.audienceRating === 'Spilled' ? (
++            <RTAudRotten
++              className="h-3.5 w-3.5 shrink-0 md:h-4 md:w-4"
++              aria-hidden="true"
++            />
++          ) : (
++            <RTAudFresh
++              className="h-3.5 w-3.5 shrink-0 md:h-4 md:w-4"
++              aria-hidden="true"
++            />
++          )}
++          <span>{rtRating.audienceScore}%</span>
++        </span>
++      )}
++      {hasRtCriticsScore && (
++        <span className="flex min-w-0 items-center gap-0.5 md:gap-1">
++          <span className="sr-only">
++            {intl.formatMessage(messages.rottenTomatoesCriticsScore)}:{' '}
++          </span>
++          {rtRating.criticsRating === 'Rotten' ? (
++            <RTRotten
++              className="h-3.5 w-3.5 shrink-0 md:h-4 md:w-4"
++              aria-hidden="true"
++            />
++          ) : (
++            <RTFresh
++              className="h-3.5 w-3.5 shrink-0 md:h-4 md:w-4"
++              aria-hidden="true"
++            />
++          )}
++          <span>{rtRating.criticsScore}%</span>
++        </span>
++      )}
++      {hasImdbScore && (
++        <span className="flex min-w-0 items-center gap-0.5 md:gap-1">
++          <span className="sr-only">
++            {intl.formatMessage(messages.imdbUserScore)}:{' '}
++          </span>
++          <ImdbLogo
++            className="h-2.5 w-4 shrink-0 md:h-3 md:w-5"
++            aria-hidden="true"
++          />
++          <span>{imdbRating.criticsScore}</span>
++        </span>
++      )}
++      {hasTmdbScore && (
++        <span className="flex min-w-0 items-center gap-0.5 md:gap-1">
++          <span className="sr-only">
++            {intl.formatMessage(messages.tmdbUserScore)}:{' '}
++          </span>
++          <TmdbLogo
++            className="h-3.5 w-4 shrink-0 md:h-4 md:w-5"
++            aria-hidden="true"
++          />
++          <span>{Math.round(userScore * 10)}%</span>
++        </span>
++      )}
++    </div>
++  );
++};
++
++export default TitleCardRatings;
+diff --git a/src/components/TitleCard/index.tsx b/src/components/TitleCard/index.tsx
+index 7f420047..4a635af1 100644
+--- a/src/components/TitleCard/index.tsx
++++ b/src/components/TitleCard/index.tsx
+@@ -7,6 +7,7 @@ import Tooltip from '@app/components/Common/Tooltip';
+ import RequestModal from '@app/components/RequestModal';
+ import ErrorCard from '@app/components/TitleCard/ErrorCard';
+ import Placeholder from '@app/components/TitleCard/Placeholder';
++import TitleCardRatings from '@app/components/TitleCard/TitleCardRatings';
+ import { useIsTouch } from '@app/hooks/useIsTouch';
+ import useToasts from '@app/hooks/useToasts';
+ import { Permission, UserType, useUser } from '@app/hooks/useUser';
+@@ -62,6 +63,7 @@ const TitleCard = ({
+   year,
+   title,
+   status,
++  userScore,
+   mediaType,
+   isAddedToWatchlist = false,
+   inProgress = false,
+@@ -522,7 +524,7 @@ const TitleCard = ({
+                     {year && <div className="text-sm font-medium">{year}</div>}
+ 
+                     <h1
+-                      className="whitespace-normal text-xl font-bold leading-tight"
++                      className="whitespace-normal text-lg font-bold leading-tight"
+                       style={{
+                         WebkitLineClamp: 3,
+                         display: '-webkit-box',
+@@ -552,6 +554,14 @@ const TitleCard = ({
+                     >
+                       {summary}
+                     </div>
++                    {typeof userScore === 'number' && userScore > 0 && (
++                      <TitleCardRatings
++                        id={id}
++                        mediaType={mediaType}
++                        userScore={userScore}
++                        visible={showDetail}
++                      />
++                    )}
+                   </div>
+                 </div>
+               </Link>
+diff --git a/src/hooks/useSavedFilters.ts b/src/hooks/useSavedFilters.ts
+new file mode 100644
+index 00000000..63703269
+--- /dev/null
++++ b/src/hooks/useSavedFilters.ts
+@@ -0,0 +1,69 @@
++import type { FilterOptions } from '@app/components/Discover/constants';
++import { QueryFilterOptions } from '@app/components/Discover/constants';
++import useToasts from '@app/hooks/useToasts';
++import defineMessages from '@app/utils/defineMessages';
++import { useIntl } from 'react-intl';
++
++type FilterType = 'movie' | 'tv';
++
++const storageKey = (type: FilterType) => `${type}-filters`;
++
++const messages = defineMessages('components.Discover.FilterSlideover', {
++  savingFilterError: 'Unable to save Filters',
++  removingFilterError: 'Unable to remove Filters',
++});
++
++const useSavedFilters = (type: FilterType) => {
++  const intl = useIntl();
++  const { addToast } = useToasts();
++  const key = storageKey(type);
++
++  const saveFilters = (filters: FilterOptions) => {
++    try {
++      window.localStorage.setItem(key, JSON.stringify(filters));
++    } catch {
++      addToast(intl.formatMessage(messages.savingFilterError), {
++        appearance: 'error',
++        autoDismiss: true,
++      });
++    }
++  };
++
++  const getSavedFilters = (): FilterOptions | null => {
++    if (typeof window === 'undefined') {
++      return null;
++    }
++
++    const raw = window.localStorage.getItem(key);
++
++    if (!raw) {
++      return null;
++    }
++
++    try {
++      return QueryFilterOptions.parse(JSON.parse(raw));
++    } catch {
++      window.localStorage.removeItem(key);
++      return null;
++    }
++  };
++
++  const removeSavedFilters = () => {
++    try {
++      window.localStorage.removeItem(key);
++    } catch {
++      addToast(intl.formatMessage(messages.removingFilterError), {
++        appearance: 'error',
++        autoDismiss: true,
++      });
++    }
++  };
++
++  return {
++    saveFilters,
++    getSavedFilters,
++    removeSavedFilters,
++  };
++};
++
++export default useSavedFilters;
+diff --git a/src/i18n/locale/en.json b/src/i18n/locale/en.json
+index 0cbeeb5b..f4d3fb1f 100644
+--- a/src/i18n/locale/en.json
++++ b/src/i18n/locale/en.json
+@@ -97,9 +97,12 @@
+   "components.Discover.FilterSlideover.originalLanguage": "Original Language",
+   "components.Discover.FilterSlideover.ratingText": "Ratings between {minValue} and {maxValue}",
+   "components.Discover.FilterSlideover.releaseDate": "Release Date",
++  "components.Discover.FilterSlideover.removingFilterError": "Unable to remove Filters",
+   "components.Discover.FilterSlideover.runtime": "Runtime",
+   "components.Discover.FilterSlideover.runtimeText": "{minValue}-{maxValue} minute runtime",
+   "components.Discover.FilterSlideover.showType": "Show Type",
++  "components.Discover.FilterSlideover.saveActiveFilters": "Save Active Filters",
++  "components.Discover.FilterSlideover.savingFilterError": "Unable to save Filters",
+   "components.Discover.FilterSlideover.status": "Status",
+   "components.Discover.FilterSlideover.streamingservices": "Streaming Services",
+   "components.Discover.FilterSlideover.studio": "Studio",
+@@ -1379,6 +1382,11 @@
+   "components.StatusChecker.reloadApp": "Reload {applicationTitle}",
+   "components.StatusChecker.restartRequired": "Server Restart Required",
+   "components.StatusChecker.restartRequiredDescription": "Please restart the server to apply the updated settings.",
++  "components.TitleCard.TitleCardRatings.imdbUserScore": "IMDb User Score",
++  "components.TitleCard.TitleCardRatings.ratings": "Ratings",
++  "components.TitleCard.TitleCardRatings.rottenTomatoesAudienceScore": "Rotten Tomatoes Audience Score",
++  "components.TitleCard.TitleCardRatings.rottenTomatoesCriticsScore": "Rotten Tomatoes Critics Score",
++  "components.TitleCard.TitleCardRatings.tmdbUserScore": "TMDB User Score",
+   "components.TitleCard.addToWatchList": "Add to watchlist",
+   "components.TitleCard.cleardata": "Clear Data",
+   "components.TitleCard.mediaerror": "{mediaType} Not Found",
+-- 
+2.54.0 (Apple Git-157)
+

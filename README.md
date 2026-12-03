@@ -19,10 +19,15 @@ Please report Seerr issues upstream, not here.
 | `0002-…vote-count-filter-ceiling…` | Raises the TMDB User Vote Count slider from 1,000 to 10,000, so obscure barely-rated titles can be filtered out. |
 | `0003-…show-type-filter…` | Adds a Show Type filter to Series (Scripted, Miniseries, Documentary, Reality, Talk Show, News, Video), with include/exclude. |
 | `0004-…language-exclusion…` | Fixes in the ported PR: excluding a language no longer also applies the default language (and never excludes it by accident), and post-filtered pages no longer overlap or end the list early. |
+| `0005-…select-all-clear-all…` | Port of upstream PR [#3584](https://github.com/seerr-team/seerr/pull/3584): Select All / Clear All buttons for Streaming Services. |
+| `0006-…ratings-on-title-cards…` | Ports of upstream PRs [#3154](https://github.com/seerr-team/seerr/pull/3154) (IMDb, Rotten Tomatoes and TMDB ratings on poster cards) and [#3219](https://github.com/seerr-team/seerr/pull/3219) (Save Active Filters button). |
+| `0007-…TMDB-list-sliders…` | Ports of upstream PRs [#3607](https://github.com/seerr-team/seerr/pull/3607) (Discover rows from a TMDB list) and [#3571](https://github.com/seerr-team/seerr/pull/3571) (choose which networks and studios the Discover sliders show). Includes a database migration that widens `discover_slider.data` to text. |
+| `0008-…exclude-streaming-services` | Include/Exclude toggle for Streaming Services (TMDB `without_watch_providers`). |
+| `0009-…release-calendar…` | New **Calendar** page of upcoming episodes and movie releases from Sonarr and Radarr, and Hide Languages / Minimum Rating / Minimum Votes filters on Recommendations and Similar pages. |
 
 The source for these is the [`feat/discover-filters`](../../tree/feat/discover-filters) branch
-(one commit per patch). If PR #3166 is merged upstream, drop patches 0001 and 0004 and
-regenerate 0002/0003 against the new release.
+(one commit per patch). When any of the upstream PRs above is merged, drop its patch and
+regenerate the later ones against the new release.
 
 ## How updates work
 

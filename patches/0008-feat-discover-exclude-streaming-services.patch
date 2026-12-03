@@ -1,0 +1,158 @@
+From 8aa5000b9005d67a0dfe9b727579586b0adc8ee7 Mon Sep 17 00:00:00 2001
+From: John Fearnside <29286841+jfearnside@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 19:21:26 -0700
+Subject: [PATCH 8/9] feat(discover): exclude streaming services
+
+Turns on the include/exclude toggle for Streaming Services, sent to
+TMDB as without_watch_providers.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ server/discover/planBuilder.ts                |  8 +++--
+ .../Discover/FilterSlideover/index.tsx        | 35 +++++++++++++++----
+ src/components/Discover/capabilities.ts       | 12 ++-----
+ src/components/Discover/constants.ts          |  3 +-
+ 4 files changed, 37 insertions(+), 21 deletions(-)
+
+diff --git a/server/discover/planBuilder.ts b/server/discover/planBuilder.ts
+index 3e7ebc61..110aabb6 100644
+--- a/server/discover/planBuilder.ts
++++ b/server/discover/planBuilder.ts
+@@ -73,10 +73,12 @@ export function buildDiscoverPlan(
+       movieOptions.excludeStudio = filter.studio!.exclude!.join(',');
+   }
+ 
+-  // Watch providers — TMDB filters natively via with_watch_providers
+-  // (exclude is technically possible via without_watch_providers but not
+-  // surfaced in the UI — see FILTER_CAPABILITIES).
++  // Watch providers — TMDB filters natively via with_watch_providers /
++  // without_watch_providers (both need watch_region, passed separately).
+   discoverOptions.watchProviders = join(dim(filter.watchProviders).include);
++  if (dim(filter.watchProviders).exclude?.length)
++    discoverOptions.excludeWatchProviders =
++      filter.watchProviders!.exclude!.join('|');
+ 
+   // Language — original_language is on both movie and TV list responses, so
+   // exclude can be applied as a post-filter. Include uses the native param.
+diff --git a/src/components/Discover/FilterSlideover/index.tsx b/src/components/Discover/FilterSlideover/index.tsx
+index 8784aa58..68704647 100644
+--- a/src/components/Discover/FilterSlideover/index.tsx
++++ b/src/components/Discover/FilterSlideover/index.tsx
+@@ -159,6 +159,9 @@ const FilterSlideover = ({
+   const [languageExclude, setLanguageExclude] = useState(
+     !!currentFilters.excludeLanguages
+   );
++  const [providerExclude, setProviderExclude] = useState(
++    !!currentFilters.excludeWatchProviders
++  );
+   const [countryExclude, setCountryExclude] = useState(
+     !!currentFilters.excludeCountries
+   );
+@@ -174,6 +177,7 @@ const FilterSlideover = ({
+     setKeywordExclude(!!currentFilters.excludeKeywords);
+     setLanguageExclude(!!currentFilters.excludeLanguages);
+     setCountryExclude(!!currentFilters.excludeCountries);
++    setProviderExclude(!!currentFilters.excludeWatchProviders);
+   }, [currentFilters]);
+ 
+   const dateGte =
+@@ -627,26 +631,43 @@ const FilterSlideover = ({
+           </div>
+         </div>
+         <div>
+-          <span className="mb-1.5 text-lg font-semibold">
+-            {intl.formatMessage(messages.streamingservices)}
+-          </span>
++          <FilterSectionHeading
++            title={intl.formatMessage(messages.streamingservices)}
++            dimension="watchProviders"
++            type={type}
++            excludeMode={providerExclude}
++            onToggleExclude={(next) =>
++              toggleSection(
++                { include: 'watchProviders', exclude: 'excludeWatchProviders' },
++                next,
++                setProviderExclude
++              )
++            }
++          />
+           <WatchProviderSelector
+             type={type}
+             region={currentFilters.watchRegion}
+             activeProviders={
+-              currentFilters.watchProviders?.split('|').map((v) => Number(v)) ??
+-              []
++              (providerExclude
++                ? currentFilters.excludeWatchProviders
++                : currentFilters.watchProviders
++              )
++                ?.split('|')
++                .map((v) => Number(v)) ?? []
+             }
+             onChange={(region, providers) => {
++              const key = providerExclude
++                ? 'excludeWatchProviders'
++                : 'watchProviders';
+               if (providers.length) {
+                 batchUpdateQueryParams({
+                   watchRegion: region,
+-                  watchProviders: providers.join('|'),
++                  [key]: providers.join('|'),
+                 });
+               } else {
+                 batchUpdateQueryParams({
+                   watchRegion: undefined,
+-                  watchProviders: undefined,
++                  [key]: undefined,
+                 });
+               }
+             }}
+diff --git a/src/components/Discover/capabilities.ts b/src/components/Discover/capabilities.ts
+index 05289d1e..79facd1a 100644
+--- a/src/components/Discover/capabilities.ts
++++ b/src/components/Discover/capabilities.ts
+@@ -27,12 +27,7 @@ export const FILTER_CAPABILITIES: {
+     genres: { include: true, exclude: true }, // TMDB: with_genres + without_genres
+     keywords: { include: true, exclude: true }, // TMDB: with_keywords + without_keywords
+     studio: { include: true, exclude: true }, // TMDB: with_companies + without_companies
+-    watchProviders: {
+-      include: true,
+-      // TMDB exposes without_watch_providers, but discover only surfaces the
+-      // include direction ("where can I watch this"). No toggle is rendered.
+-      exclude: false,
+-    },
++    watchProviders: { include: true, exclude: true }, // TMDB: with_watch_providers + without_watch_providers
+     language: { include: true, exclude: true }, // post-filtered on original_language
+     country: {
+       include: true, // TMDB: with_origin_country
+@@ -49,10 +44,7 @@ export const FILTER_CAPABILITIES: {
+     keywords: { include: true, exclude: true },
+     // TV has no studio dimension — the section is hidden entirely.
+     studio: { include: false, exclude: false },
+-    watchProviders: {
+-      include: true,
+-      exclude: false,
+-    },
++    watchProviders: { include: true, exclude: true },
+     language: { include: true, exclude: true },
+     country: {
+       include: true, // TMDB: with_origin_country
+diff --git a/src/components/Discover/constants.ts b/src/components/Discover/constants.ts
+index 6e94b9f7..89b1c190 100644
+--- a/src/components/Discover/constants.ts
++++ b/src/components/Discover/constants.ts
+@@ -262,9 +262,10 @@ export const countActiveFilters = (filterValues: FilterOptions): number => {
+     delete clonedFilters.withRuntimeLte;
+   }
+ 
+-  if (clonedFilters.watchProviders) {
++  if (clonedFilters.watchProviders || clonedFilters.excludeWatchProviders) {
+     totalCount += 1;
+     delete clonedFilters.watchProviders;
++    delete clonedFilters.excludeWatchProviders;
+     delete clonedFilters.watchRegion;
+   }
+ 
+-- 
+2.54.0 (Apple Git-157)
+

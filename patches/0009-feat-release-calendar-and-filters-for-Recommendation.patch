@@ -1,0 +1,1690 @@
+From 2915b8ac1f61f8d53df7bde603cc143934158293 Mon Sep 17 00:00:00 2001
+From: John Fearnside <29286841+jfearnside@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 19:27:18 -0700
+Subject: [PATCH 9/9] feat: release calendar and filters for
+ Recommendations/Similar
+
+- New Calendar page (sidebar and mobile menu) listing upcoming episodes
+  and movie releases from the configured Sonarr and Radarr servers, by
+  month, with Series/Movies filter (seerr-team/seerr#672).
+- Recommendations and Similar lists for movies and series get Hide
+  Languages, Minimum Rating and Minimum Votes filters, remembered in the
+  browser and applied on the server (seerr-team/seerr#481).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ seerr-api.yml                                 |  99 ++++++
+ server/api/servarr/radarr.ts                  |  30 ++
+ server/api/servarr/sonarr.ts                  |  35 ++
+ server/interfaces/api/calendarInterfaces.ts   |  24 ++
+ server/lib/relatedFilters.test.ts             |  95 ++++++
+ server/lib/relatedFilters.ts                  | 116 +++++++
+ server/routes/calendar.ts                     | 154 +++++++++
+ server/routes/index.ts                        |   2 +
+ server/routes/movie.ts                        |  36 +-
+ server/routes/tv.ts                           |  36 +-
+ src/components/Calendar/index.tsx             | 314 ++++++++++++++++++
+ src/components/Layout/MobileMenu/index.tsx    |   9 +
+ src/components/Layout/Sidebar/index.tsx       |   8 +
+ .../MovieDetails/MovieRecommendations.tsx     |   8 +-
+ src/components/MovieDetails/MovieSimilar.tsx  |  10 +-
+ src/components/RelatedFilters/index.tsx       | 177 ++++++++++
+ .../TvDetails/TvRecommendations.tsx           |  10 +-
+ src/components/TvDetails/TvSimilar.tsx        |  10 +-
+ src/i18n/locale/en.json                       |  29 +-
+ src/pages/calendar.tsx                        |   8 +
+ 20 files changed, 1184 insertions(+), 26 deletions(-)
+ create mode 100644 server/interfaces/api/calendarInterfaces.ts
+ create mode 100644 server/lib/relatedFilters.test.ts
+ create mode 100644 server/lib/relatedFilters.ts
+ create mode 100644 server/routes/calendar.ts
+ create mode 100644 src/components/Calendar/index.tsx
+ create mode 100644 src/components/RelatedFilters/index.tsx
+ create mode 100644 src/pages/calendar.tsx
+
+diff --git a/seerr-api.yml b/seerr-api.yml
+index c563b0f1..15760465 100644
+--- a/seerr-api.yml
++++ b/seerr-api.yml
+@@ -6678,6 +6678,45 @@ paths:
+                           type: string
+                         title:
+                           type: string
++  /calendar:
++    get:
++      summary: Get upcoming episodes and movie releases
++      description: Returns episodes and movie releases in the date range from the configured Sonarr and Radarr servers (monitored items only).
++      tags:
++        - search
++      parameters:
++        - in: query
++          name: start
++          required: true
++          schema:
++            type: string
++            example: '2026-12-01'
++        - in: query
++          name: end
++          required: true
++          schema:
++            type: string
++            example: '2026-12-31'
++      responses:
++        '200':
++          description: Calendar items
++          content:
++            application/json:
++              schema:
++                type: object
++                properties:
++                  start:
++                    type: string
++                  end:
++                    type: string
++                  items:
++                    type: array
++                    items:
++                      type: object
++                  failedServers:
++                    type: array
++                    items:
++                      type: string
+   /request:
+     get:
+       summary: Get all requests
+@@ -7051,6 +7090,21 @@ paths:
+           schema:
+             type: string
+             example: en
++        - in: query
++          name: excludeLanguages
++          schema:
++            type: string
++            example: hi|ta
++        - in: query
++          name: voteAverageGte
++          schema:
++            type: number
++            example: 7
++        - in: query
++          name: voteCountGte
++          schema:
++            type: number
++            example: 1000
+       responses:
+         '200':
+           description: List of movies
+@@ -7096,6 +7150,21 @@ paths:
+           schema:
+             type: string
+             example: en
++        - in: query
++          name: excludeLanguages
++          schema:
++            type: string
++            example: hi|ta
++        - in: query
++          name: voteAverageGte
++          schema:
++            type: number
++            example: 7
++        - in: query
++          name: voteCountGte
++          schema:
++            type: number
++            example: 1000
+       responses:
+         '200':
+           description: List of movies
+@@ -7296,6 +7365,21 @@ paths:
+           schema:
+             type: string
+             example: en
++        - in: query
++          name: excludeLanguages
++          schema:
++            type: string
++            example: hi|ta
++        - in: query
++          name: voteAverageGte
++          schema:
++            type: number
++            example: 7
++        - in: query
++          name: voteCountGte
++          schema:
++            type: number
++            example: 1000
+       responses:
+         '200':
+           description: List of TV series
+@@ -7341,6 +7425,21 @@ paths:
+           schema:
+             type: string
+             example: en
++        - in: query
++          name: excludeLanguages
++          schema:
++            type: string
++            example: hi|ta
++        - in: query
++          name: voteAverageGte
++          schema:
++            type: number
++            example: 7
++        - in: query
++          name: voteCountGte
++          schema:
++            type: number
++            example: 1000
+       responses:
+         '200':
+           description: List of TV series
+diff --git a/server/api/servarr/radarr.ts b/server/api/servarr/radarr.ts
+index 611dd26e..4ee4a560 100644
+--- a/server/api/servarr/radarr.ts
++++ b/server/api/servarr/radarr.ts
+@@ -15,6 +15,19 @@ export interface RadarrMovieOptions {
+   searchNow?: boolean;
+ }
+ 
++export interface RadarrCalendarMovie {
++  id: number;
++  title: string;
++  tmdbId: number;
++  year: number;
++  hasFile: boolean;
++  monitored: boolean;
++  inCinemas?: string;
++  digitalRelease?: string;
++  physicalRelease?: string;
++  images: { coverType: string; url?: string; remoteUrl?: string }[];
++}
++
+ export interface RadarrMovie {
+   id: number;
+   title: string;
+@@ -272,6 +285,23 @@ class RadarrAPI extends ServarrBase<{ movieId: number }> {
+     }
+   };
+ 
++  public async getCalendar(
++    start: string,
++    end: string
++  ): Promise<RadarrCalendarMovie[]> {
++    try {
++      return await this.get<RadarrCalendarMovie[]>(
++        '/calendar',
++        { params: { start, end, unmonitored: false } },
++        300
++      );
++    } catch (e) {
++      throw new Error(`[Radarr] Failed to retrieve calendar: ${e.message}`, {
++        cause: e,
++      });
++    }
++  }
++
+   public async searchMovie(movieId: number): Promise<void> {
+     logger.info('Executing movie search command', {
+       label: 'Radarr API',
+diff --git a/server/api/servarr/sonarr.ts b/server/api/servarr/sonarr.ts
+index 29679d0e..64811a2c 100644
+--- a/server/api/servarr/sonarr.ts
++++ b/server/api/servarr/sonarr.ts
+@@ -89,6 +89,24 @@ export interface SonarrSeries {
+   };
+ }
+ 
++export interface SonarrCalendarEpisode {
++  id: number;
++  seriesId: number;
++  seasonNumber: number;
++  episodeNumber: number;
++  title: string;
++  airDateUtc?: string;
++  hasFile: boolean;
++  monitored: boolean;
++  series?: {
++    title: string;
++    tvdbId: number;
++    tmdbId?: number;
++    network?: string;
++    images: { coverType: string; url?: string; remoteUrl?: string }[];
++  };
++}
++
+ export interface AddSeriesOptions {
+   tvdbid: number;
+   title: string;
+@@ -389,6 +407,23 @@ class SonarrAPI extends ServarrBase<{
+     }
+   }
+ 
++  public async getCalendar(
++    start: string,
++    end: string
++  ): Promise<SonarrCalendarEpisode[]> {
++    try {
++      return await this.get<SonarrCalendarEpisode[]>(
++        '/calendar',
++        { params: { start, end, includeSeries: true, unmonitored: false } },
++        300
++      );
++    } catch (e) {
++      throw new Error(`[Sonarr] Failed to retrieve calendar: ${e.message}`, {
++        cause: e,
++      });
++    }
++  }
++
+   public async monitorEpisodes(episodeIds: number[]): Promise<void> {
+     try {
+       await this.axios.put('/episode/monitor', {
+diff --git a/server/interfaces/api/calendarInterfaces.ts b/server/interfaces/api/calendarInterfaces.ts
+new file mode 100644
+index 00000000..0b3c5c0d
+--- /dev/null
++++ b/server/interfaces/api/calendarInterfaces.ts
+@@ -0,0 +1,24 @@
++export interface CalendarItem {
++  mediaType: 'movie' | 'tv';
++  tmdbId?: number;
++  title: string;
++  /** ISO date-time (episodes: air time in UTC; movies: release date) */
++  date: string;
++  posterUrl?: string;
++  hasFile: boolean;
++  // Episodes
++  seasonNumber?: number;
++  episodeNumber?: number;
++  episodeTitle?: string;
++  network?: string;
++  // Movies
++  year?: number;
++  releaseType?: 'cinema' | 'digital' | 'physical';
++}
++
++export interface CalendarResponse {
++  start: string;
++  end: string;
++  items: CalendarItem[];
++  failedServers: string[];
++}
+diff --git a/server/lib/relatedFilters.test.ts b/server/lib/relatedFilters.test.ts
+new file mode 100644
+index 00000000..535c428a
+--- /dev/null
++++ b/server/lib/relatedFilters.test.ts
+@@ -0,0 +1,95 @@
++import {
++  fetchRelatedPage,
++  matchesRelatedFilters,
++  parseRelatedFilters,
++} from '@server/lib/relatedFilters';
++import assert from 'node:assert/strict';
++import { describe, it } from 'node:test';
++
++const item = (id: number, lang: string, avg: number, count: number) => ({
++  id,
++  original_language: lang,
++  vote_average: avg,
++  vote_count: count,
++});
++
++describe('parseRelatedFilters', () => {
++  it('returns undefined when no filter is set', () => {
++    assert.equal(parseRelatedFilters({ page: '1' }), undefined);
++  });
++
++  it('drops placeholder and invalid language codes', () => {
++    assert.deepEqual(
++      parseRelatedFilters({ excludeLanguages: 'hi|all|server|x|ta' })
++        ?.excludeLanguages,
++      ['hi', 'ta']
++    );
++  });
++
++  it('ignores zero and non-numeric thresholds', () => {
++    assert.equal(
++      parseRelatedFilters({ voteAverageGte: '0', voteCountGte: 'abc' }),
++      undefined
++    );
++  });
++});
++
++describe('matchesRelatedFilters', () => {
++  it('applies language, rating and vote filters together', () => {
++    const filters = {
++      excludeLanguages: ['hi'],
++      voteAverageGte: 7,
++      voteCountGte: 100,
++    };
++    assert.equal(matchesRelatedFilters(item(1, 'en', 7.5, 500), filters), true);
++    assert.equal(matchesRelatedFilters(item(2, 'hi', 9, 900), filters), false);
++    assert.equal(
++      matchesRelatedFilters(item(3, 'en', 6.9, 900), filters),
++      false
++    );
++    assert.equal(matchesRelatedFilters(item(4, 'en', 8, 99), filters), false);
++  });
++});
++
++describe('fetchRelatedPage', () => {
++  const pages: Record<number, ReturnType<typeof item>[]> = {
++    1: [item(1, 'en', 8, 1000), item(2, 'hi', 8, 1000)],
++    2: [item(3, 'hi', 7, 10), item(4, 'en', 7, 10)],
++    3: [item(5, 'en', 6, 10)],
++  };
++  const requested: number[] = [];
++  const fetchPage = async (page: number) => {
++    requested.push(page);
++    return {
++      page,
++      total_pages: 3,
++      total_results: 5,
++      results: pages[page] ?? [],
++    };
++  };
++
++  it('passes through unfiltered requests', async () => {
++    requested.length = 0;
++    const result = await fetchRelatedPage(2, undefined, fetchPage);
++    assert.deepEqual(requested, [2]);
++    assert.equal(result.paginationIsEstimate, undefined);
++  });
++
++  it('batches TMDB pages without overlap and filters them', async () => {
++    requested.length = 0;
++    const filters = { excludeLanguages: ['hi'] };
++    const first = await fetchRelatedPage(1, filters, fetchPage);
++    const second = await fetchRelatedPage(2, filters, fetchPage);
++    assert.deepEqual(requested, [1, 2, 3]);
++    assert.deepEqual(
++      first.results.map((r) => r.id),
++      [1, 4]
++    );
++    assert.deepEqual(
++      second.results.map((r) => r.id),
++      [5]
++    );
++    assert.equal(first.total_pages, 2);
++    assert.equal(first.paginationIsEstimate, true);
++  });
++});
+diff --git a/server/lib/relatedFilters.ts b/server/lib/relatedFilters.ts
+new file mode 100644
+index 00000000..32dcaa29
+--- /dev/null
++++ b/server/lib/relatedFilters.ts
+@@ -0,0 +1,116 @@
++/**
++ * Optional filters for the Recommendations and Similar lists. TMDB has no
++ * filter parameters on those endpoints, so results are filtered here. When a
++ * filter is active, each requested page covers BATCH TMDB pages so filtered
++ * pages are not left nearly empty, and the page count is marked as estimated.
++ */
++
++export interface RelatedFilters {
++  excludeLanguages?: string[];
++  voteAverageGte?: number;
++  voteCountGte?: number;
++}
++
++interface RelatedItem {
++  original_language?: string;
++  vote_average?: number;
++  vote_count?: number;
++}
++
++interface TmdbPage<T> {
++  page: number;
++  total_pages: number;
++  total_results: number;
++  results: T[];
++}
++
++const BATCH = 2;
++const TMDB_MAX_PAGE = 500;
++
++const positive = (value: unknown): number | undefined => {
++  const n = Number(value);
++  return Number.isFinite(n) && n > 0 ? n : undefined;
++};
++
++export const parseRelatedFilters = (
++  query: Record<string, unknown>
++): RelatedFilters | undefined => {
++  const excludeLanguages =
++    typeof query.excludeLanguages === 'string'
++      ? query.excludeLanguages
++          .split(/[|,]/)
++          .map((code) => code.trim())
++          .filter(
++            (code) =>
++              /^[a-z]{2,3}$/.test(code) && code !== 'all' && code !== 'server'
++          )
++      : [];
++  const filters: RelatedFilters = {
++    excludeLanguages: excludeLanguages.length ? excludeLanguages : undefined,
++    voteAverageGte: positive(query.voteAverageGte),
++    voteCountGte: positive(query.voteCountGte),
++  };
++
++  return filters.excludeLanguages ||
++    filters.voteAverageGte ||
++    filters.voteCountGte
++    ? filters
++    : undefined;
++};
++
++export const matchesRelatedFilters = (
++  item: RelatedItem,
++  filters: RelatedFilters
++): boolean =>
++  !(
++    filters.excludeLanguages &&
++    item.original_language &&
++    filters.excludeLanguages.includes(item.original_language)
++  ) &&
++  (filters.voteAverageGte === undefined ||
++    (item.vote_average ?? 0) >= filters.voteAverageGte) &&
++  (filters.voteCountGte === undefined ||
++    (item.vote_count ?? 0) >= filters.voteCountGte);
++
++/**
++ * Fetches the requested page, applying filters when given. Without filters
++ * this is a single pass-through TMDB request.
++ */
++export const fetchRelatedPage = async <T extends RelatedItem>(
++  page: number,
++  filters: RelatedFilters | undefined,
++  fetchPage: (page: number) => Promise<TmdbPage<T>>
++): Promise<TmdbPage<T> & { paginationIsEstimate?: boolean }> => {
++  const requested = Number.isFinite(page) && page > 0 ? Math.floor(page) : 1;
++
++  if (!filters) {
++    return fetchPage(requested);
++  }
++
++  const firstTmdbPage = (requested - 1) * BATCH + 1;
++  const first = await fetchPage(firstTmdbPage);
++  const lastAvailable = Math.min(first.total_pages, TMDB_MAX_PAGE);
++  const rest = await Promise.all(
++    Array.from({ length: BATCH - 1 }, (_, i) => firstTmdbPage + i + 1)
++      .filter((p) => p <= lastAvailable)
++      .map((p) => fetchPage(p))
++  );
++
++  const seen = new Set<unknown>();
++  const results = [first, ...rest]
++    .flatMap((response) => response.results)
++    .filter((item) => {
++      const id = (item as { id?: unknown }).id;
++      if (seen.has(id)) return false;
++      seen.add(id);
++      return matchesRelatedFilters(item, filters);
++    });
++
++  return {
++    page: requested,
++    total_pages: Math.max(1, Math.ceil(lastAvailable / BATCH)),
++    total_results: first.total_results,
++    results,
++    paginationIsEstimate: true,
++  };
++};
+diff --git a/server/routes/calendar.ts b/server/routes/calendar.ts
+new file mode 100644
+index 00000000..7885b111
+--- /dev/null
++++ b/server/routes/calendar.ts
+@@ -0,0 +1,154 @@
++import RadarrAPI from '@server/api/servarr/radarr';
++import type { SonarrCalendarEpisode } from '@server/api/servarr/sonarr';
++import SonarrAPI from '@server/api/servarr/sonarr';
++import TheMovieDb from '@server/api/themoviedb';
++import type {
++  CalendarItem,
++  CalendarResponse,
++} from '@server/interfaces/api/calendarInterfaces';
++import { getSettings } from '@server/lib/settings';
++import logger from '@server/logger';
++import { Router } from 'express';
++
++const calendarRoutes = Router();
++
++const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
++const MAX_RANGE_DAYS = 62;
++
++const poster = (
++  images: { coverType: string; url?: string; remoteUrl?: string }[]
++): string | undefined =>
++  images.find((image) => image.coverType === 'poster')?.remoteUrl;
++
++const day = (iso: string): string => iso.slice(0, 10);
++
++/**
++ * Upcoming and recent episodes and movie releases from the configured
++ * Sonarr and Radarr servers (monitored items only), for a date range.
++ */
++calendarRoutes.get('/', async (req, res, next) => {
++  const start = String(req.query.start ?? '');
++  const end = String(req.query.end ?? '');
++
++  if (!DATE_PATTERN.test(start) || !DATE_PATTERN.test(end)) {
++    return next({ status: 400, message: 'start and end must be YYYY-MM-DD.' });
++  }
++
++  const rangeDays =
++    (Date.parse(end) - Date.parse(start)) / (24 * 60 * 60 * 1000);
++  if (!(rangeDays >= 0 && rangeDays <= MAX_RANGE_DAYS)) {
++    return next({ status: 400, message: 'Invalid date range.' });
++  }
++
++  const settings = getSettings();
++  const tmdb = new TheMovieDb();
++  const items: CalendarItem[] = [];
++  const seen = new Set<string>();
++  const failedServers: string[] = [];
++  const tvdbToTmdb = new Map<number, number | undefined>();
++
++  const resolveTmdbId = async (
++    series: NonNullable<SonarrCalendarEpisode['series']>
++  ): Promise<number | undefined> => {
++    if (series.tmdbId) return series.tmdbId;
++    if (!tvdbToTmdb.has(series.tvdbId)) {
++      try {
++        const show = await tmdb.getShowByTvdbId({ tvdbId: series.tvdbId });
++        tvdbToTmdb.set(series.tvdbId, show.id);
++      } catch {
++        tvdbToTmdb.set(series.tvdbId, undefined);
++      }
++    }
++    return tvdbToTmdb.get(series.tvdbId);
++  };
++
++  await Promise.all([
++    ...settings.sonarr.map(async (server) => {
++      try {
++        const sonarr = new SonarrAPI({
++          apiKey: server.apiKey,
++          url: SonarrAPI.buildUrl(server, '/api/v3'),
++        });
++        const episodes = await sonarr.getCalendar(start, end);
++
++        for (const episode of episodes) {
++          if (!episode.series || !episode.airDateUtc) continue;
++          const tmdbId = await resolveTmdbId(episode.series);
++          const key = `tv-${episode.series.tvdbId}-${episode.seasonNumber}-${episode.episodeNumber}`;
++          if (seen.has(key)) continue;
++          seen.add(key);
++
++          items.push({
++            mediaType: 'tv',
++            tmdbId,
++            title: episode.series.title,
++            date: episode.airDateUtc,
++            seasonNumber: episode.seasonNumber,
++            episodeNumber: episode.episodeNumber,
++            episodeTitle: episode.title,
++            network: episode.series.network,
++            hasFile: episode.hasFile,
++            posterUrl: poster(episode.series.images),
++          });
++        }
++      } catch (e) {
++        failedServers.push(server.name);
++        logger.warn('Failed to load Sonarr calendar', {
++          label: 'Calendar',
++          server: server.name,
++          errorMessage: e.message,
++        });
++      }
++    }),
++    ...settings.radarr.map(async (server) => {
++      try {
++        const radarr = new RadarrAPI({
++          apiKey: server.apiKey,
++          url: RadarrAPI.buildUrl(server, '/api/v3'),
++        });
++        const movies = await radarr.getCalendar(start, end);
++
++        for (const movie of movies) {
++          const releases: [CalendarItem['releaseType'], string | undefined][] =
++            [
++              ['cinema', movie.inCinemas],
++              ['digital', movie.digitalRelease],
++              ['physical', movie.physicalRelease],
++            ];
++
++          for (const [releaseType, date] of releases) {
++            if (!date || day(date) < start || day(date) > end) continue;
++            const key = `movie-${movie.tmdbId}-${releaseType}`;
++            if (seen.has(key)) continue;
++            seen.add(key);
++
++            items.push({
++              mediaType: 'movie',
++              tmdbId: movie.tmdbId,
++              title: movie.title,
++              date,
++              year: movie.year,
++              releaseType,
++              hasFile: movie.hasFile,
++              posterUrl: poster(movie.images),
++            });
++          }
++        }
++      } catch (e) {
++        failedServers.push(server.name);
++        logger.warn('Failed to load Radarr calendar', {
++          label: 'Calendar',
++          server: server.name,
++          errorMessage: e.message,
++        });
++      }
++    }),
++  ]);
++
++  items.sort((a, b) => a.date.localeCompare(b.date));
++
++  const response: CalendarResponse = { start, end, items, failedServers };
++  return res.status(200).json(response);
++});
++
++export default calendarRoutes;
+diff --git a/server/routes/index.ts b/server/routes/index.ts
+index d97a69c5..e0b75181 100644
+--- a/server/routes/index.ts
++++ b/server/routes/index.ts
+@@ -30,6 +30,7 @@ import { isPerson } from '@server/utils/typeHelpers';
+ import { Router } from 'express';
+ import authRoutes from './auth';
+ import blocklistRoutes from './blocklist';
++import calendarRoutes from './calendar';
+ import collectionRoutes from './collection';
+ import discoverRoutes, { createTmdbWithRegionLanguage } from './discover';
+ import issueRoutes from './issue';
+@@ -174,6 +175,7 @@ router.use('/tv', isAuthenticated(), tvRoutes);
+ router.use('/media', isAuthenticated(), mediaRoutes);
+ router.use('/person', isAuthenticated(), personRoutes);
+ router.use('/collection', isAuthenticated(), collectionRoutes);
++router.use('/calendar', isAuthenticated(), calendarRoutes);
+ router.use('/service', isAuthenticated(), serviceRoutes);
+ router.use('/issue', isAuthenticated(), issueRoutes);
+ router.use('/issueComment', isAuthenticated(), issueCommentRoutes);
+diff --git a/server/routes/movie.ts b/server/routes/movie.ts
+index d40d6f07..3bf79298 100644
+--- a/server/routes/movie.ts
++++ b/server/routes/movie.ts
+@@ -6,6 +6,10 @@ import { MediaType } from '@server/constants/media';
+ import { getRepository } from '@server/datasource';
+ import Media from '@server/entity/Media';
+ import { Watchlist } from '@server/entity/Watchlist';
++import {
++  fetchRelatedPage,
++  parseRelatedFilters,
++} from '@server/lib/relatedFilters';
+ import logger from '@server/logger';
+ import { mapMovieDetails } from '@server/models/Movie';
+ import { mapMovieResult } from '@server/models/Search';
+@@ -64,11 +68,16 @@ movieRoutes.get('/:id/recommendations', async (req, res, next) => {
+   const tmdb = new TheMovieDb();
+ 
+   try {
+-    const results = await tmdb.getMovieRecommendations({
+-      movieId: Number(req.params.id),
+-      page: Number(req.query.page),
+-      language: (req.query.language as string) ?? req.locale,
+-    });
++    const results = await fetchRelatedPage(
++      Number(req.query.page),
++      parseRelatedFilters(req.query),
++      (page) =>
++        tmdb.getMovieRecommendations({
++          movieId: Number(req.params.id),
++          page,
++          language: (req.query.language as string) ?? req.locale,
++        })
++    );
+ 
+     const media = await Media.getRelatedMedia(
+       req.user,
+@@ -83,6 +92,7 @@ movieRoutes.get('/:id/recommendations', async (req, res, next) => {
+       page: results.page,
+       totalPages: results.total_pages,
+       totalResults: results.total_results,
++      paginationIsEstimate: results.paginationIsEstimate,
+       results: results.results.map((result) =>
+         mapMovieResult(
+           result,
+@@ -110,11 +120,16 @@ movieRoutes.get('/:id/similar', async (req, res, next) => {
+   const tmdb = new TheMovieDb();
+ 
+   try {
+-    const results = await tmdb.getMovieSimilar({
+-      movieId: Number(req.params.id),
+-      page: Number(req.query.page),
+-      language: (req.query.language as string) ?? req.locale,
+-    });
++    const results = await fetchRelatedPage(
++      Number(req.query.page),
++      parseRelatedFilters(req.query),
++      (page) =>
++        tmdb.getMovieSimilar({
++          movieId: Number(req.params.id),
++          page,
++          language: (req.query.language as string) ?? req.locale,
++        })
++    );
+ 
+     const media = await Media.getRelatedMedia(
+       req.user,
+@@ -129,6 +144,7 @@ movieRoutes.get('/:id/similar', async (req, res, next) => {
+       page: results.page,
+       totalPages: results.total_pages,
+       totalResults: results.total_results,
++      paginationIsEstimate: results.paginationIsEstimate,
+       results: results.results.map((result) =>
+         mapMovieResult(
+           result,
+diff --git a/server/routes/tv.ts b/server/routes/tv.ts
+index 865564ba..e2ac17aa 100644
+--- a/server/routes/tv.ts
++++ b/server/routes/tv.ts
+@@ -7,6 +7,10 @@ import { MediaType } from '@server/constants/media';
+ import { getRepository } from '@server/datasource';
+ import Media from '@server/entity/Media';
+ import { Watchlist } from '@server/entity/Watchlist';
++import {
++  fetchRelatedPage,
++  parseRelatedFilters,
++} from '@server/lib/relatedFilters';
+ import logger from '@server/logger';
+ import { mapTvResult } from '@server/models/Search';
+ import { mapSeasonWithEpisodes, mapTvDetails } from '@server/models/Tv';
+@@ -103,11 +107,16 @@ tvRoutes.get('/:id/recommendations', async (req, res, next) => {
+   const tmdb = new TheMovieDb();
+ 
+   try {
+-    const results = await tmdb.getTvRecommendations({
+-      tvId: Number(req.params.id),
+-      page: Number(req.query.page),
+-      language: (req.query.language as string) ?? req.locale,
+-    });
++    const results = await fetchRelatedPage(
++      Number(req.query.page),
++      parseRelatedFilters(req.query),
++      (page) =>
++        tmdb.getTvRecommendations({
++          tvId: Number(req.params.id),
++          page,
++          language: (req.query.language as string) ?? req.locale,
++        })
++    );
+ 
+     const media = await Media.getRelatedMedia(
+       req.user,
+@@ -122,6 +131,7 @@ tvRoutes.get('/:id/recommendations', async (req, res, next) => {
+       page: results.page,
+       totalPages: results.total_pages,
+       totalResults: results.total_results,
++      paginationIsEstimate: results.paginationIsEstimate,
+       results: results.results.map((result) =>
+         mapTvResult(
+           result,
+@@ -148,11 +158,16 @@ tvRoutes.get('/:id/similar', async (req, res, next) => {
+   const tmdb = new TheMovieDb();
+ 
+   try {
+-    const results = await tmdb.getTvSimilar({
+-      tvId: Number(req.params.id),
+-      page: Number(req.query.page),
+-      language: (req.query.language as string) ?? req.locale,
+-    });
++    const results = await fetchRelatedPage(
++      Number(req.query.page),
++      parseRelatedFilters(req.query),
++      (page) =>
++        tmdb.getTvSimilar({
++          tvId: Number(req.params.id),
++          page,
++          language: (req.query.language as string) ?? req.locale,
++        })
++    );
+ 
+     const media = await Media.getRelatedMedia(
+       req.user,
+@@ -167,6 +182,7 @@ tvRoutes.get('/:id/similar', async (req, res, next) => {
+       page: results.page,
+       totalPages: results.total_pages,
+       totalResults: results.total_results,
++      paginationIsEstimate: results.paginationIsEstimate,
+       results: results.results.map((result) =>
+         mapTvResult(
+           result,
+diff --git a/src/components/Calendar/index.tsx b/src/components/Calendar/index.tsx
+new file mode 100644
+index 00000000..0693d54f
+--- /dev/null
++++ b/src/components/Calendar/index.tsx
+@@ -0,0 +1,314 @@
++import Badge from '@app/components/Common/Badge';
++import Button from '@app/components/Common/Button';
++import CachedImage from '@app/components/Common/CachedImage';
++import Header from '@app/components/Common/Header';
++import LoadingSpinner from '@app/components/Common/LoadingSpinner';
++import PageTitle from '@app/components/Common/PageTitle';
++import defineMessages from '@app/utils/defineMessages';
++import {
++  ChevronLeftIcon,
++  ChevronRightIcon,
++  FilmIcon,
++  TvIcon,
++} from '@heroicons/react/24/outline';
++import type {
++  CalendarItem,
++  CalendarResponse,
++} from '@server/interfaces/api/calendarInterfaces';
++import Link from 'next/link';
++import { useEffect, useMemo, useRef, useState } from 'react';
++import { useIntl } from 'react-intl';
++import useSWR from 'swr';
++
++const messages = defineMessages('components.Calendar', {
++  calendar: 'Calendar',
++  subtext:
++    'Upcoming episodes and movie releases for everything Sonarr and Radarr are monitoring.',
++  today: 'Today',
++  tomorrow: 'Tomorrow',
++  all: 'All',
++  series: 'Series',
++  movies: 'Movies',
++  previousMonth: 'Previous month',
++  nextMonth: 'Next month',
++  noItems: 'Nothing scheduled this month.',
++  downloaded: 'Downloaded',
++  inCinemas: 'In Cinemas',
++  digital: 'Digital Release',
++  physical: 'Physical Release',
++  episode: 'S{season}E{episode}',
++  failedServers: 'Could not reach: {servers}',
++  loadError: 'Unable to load the calendar.',
++});
++
++type MediaFilter = 'all' | 'tv' | 'movie';
++
++const pad = (n: number) => String(n).padStart(2, '0');
++const isoDay = (d: Date) =>
++  `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
++
++/** Local calendar day an item belongs to. Movie release dates are dates, not times. */
++const itemDay = (item: CalendarItem) =>
++  item.mediaType === 'movie'
++    ? item.date.slice(0, 10)
++    : isoDay(new Date(item.date));
++
++const imageType = (url: string): 'tmdb' | 'tvdb' =>
++  url.includes('thetvdb.com') ? 'tvdb' : 'tmdb';
++
++const CalendarEntry = ({ item }: { item: CalendarItem }) => {
++  const intl = useIntl();
++  const href = item.tmdbId
++    ? `/${item.mediaType === 'movie' ? 'movie' : 'tv'}/${item.tmdbId}`
++    : undefined;
++
++  const releaseLabel =
++    item.releaseType === 'cinema'
++      ? messages.inCinemas
++      : item.releaseType === 'digital'
++        ? messages.digital
++        : messages.physical;
++
++  const content = (
++    <div className="flex h-full items-center gap-3 rounded-lg bg-gray-800 p-2 ring-1 ring-gray-700 transition hover:bg-gray-700">
++      <div className="relative h-20 w-14 flex-shrink-0 overflow-hidden rounded bg-gray-900">
++        {item.posterUrl ? (
++          <CachedImage
++            type={imageType(item.posterUrl)}
++            src={item.posterUrl}
++            alt=""
++            fill
++            style={{ objectFit: 'cover' }}
++          />
++        ) : (
++          <div className="flex h-full items-center justify-center text-gray-500">
++            {item.mediaType === 'movie' ? (
++              <FilmIcon className="h-6 w-6" />
++            ) : (
++              <TvIcon className="h-6 w-6" />
++            )}
++          </div>
++        )}
++      </div>
++      <div className="min-w-0 flex-1">
++        <div className="truncate font-semibold text-white">{item.title}</div>
++        {item.mediaType === 'tv' ? (
++          <div className="truncate text-sm text-gray-300">
++            {intl.formatMessage(messages.episode, {
++              season: pad(item.seasonNumber ?? 0),
++              episode: pad(item.episodeNumber ?? 0),
++            })}
++            {item.episodeTitle ? ` · ${item.episodeTitle}` : ''}
++          </div>
++        ) : (
++          item.year && <div className="text-sm text-gray-300">{item.year}</div>
++        )}
++        <div className="mt-1 flex flex-wrap items-center gap-1">
++          {item.mediaType === 'tv' ? (
++            <span className="text-xs text-gray-400">
++              {intl.formatTime(item.date, {
++                hour: 'numeric',
++                minute: '2-digit',
++              })}
++              {item.network ? ` · ${item.network}` : ''}
++            </span>
++          ) : (
++            <Badge badgeType="primary">
++              {intl.formatMessage(releaseLabel)}
++            </Badge>
++          )}
++          {item.hasFile && (
++            <Badge badgeType="success">
++              {intl.formatMessage(messages.downloaded)}
++            </Badge>
++          )}
++        </div>
++      </div>
++    </div>
++  );
++
++  return href ? (
++    <Link href={href} className="block">
++      {content}
++    </Link>
++  ) : (
++    content
++  );
++};
++
++const Calendar = () => {
++  const intl = useIntl();
++  const now = new Date();
++  const todayKey = isoDay(now);
++  const [month, setMonth] = useState(
++    () => new Date(now.getFullYear(), now.getMonth(), 1)
++  );
++  const [filter, setFilter] = useState<MediaFilter>('all');
++  const todayRef = useRef<HTMLDivElement>(null);
++
++  const start = isoDay(month);
++  const end = isoDay(new Date(month.getFullYear(), month.getMonth() + 1, 0));
++  const isCurrentMonth =
++    month.getFullYear() === now.getFullYear() &&
++    month.getMonth() === now.getMonth();
++
++  const { data, error } = useSWR<CalendarResponse>(
++    `/api/v1/calendar?start=${start}&end=${end}`
++  );
++
++  const days = useMemo(() => {
++    const grouped = new Map<string, CalendarItem[]>();
++    for (const item of data?.items ?? []) {
++      if (filter !== 'all' && item.mediaType !== filter) continue;
++      const key = itemDay(item);
++      if (key < start || key > end) continue;
++      grouped.set(key, [...(grouped.get(key) ?? []), item]);
++    }
++    return [...grouped.entries()].sort(([a], [b]) => a.localeCompare(b));
++  }, [data, filter, start, end]);
++
++  // The first day on or after today, so the current month opens there.
++  const anchorDay = days.find(([key]) => key >= todayKey)?.[0];
++
++  useEffect(() => {
++    if (isCurrentMonth && todayRef.current) {
++      todayRef.current.scrollIntoView({ block: 'start' });
++    }
++    // Only when the month's data first arrives.
++    // eslint-disable-next-line react-hooks/exhaustive-deps
++  }, [data]);
++
++  const dayLabel = (key: string) => {
++    const [y, m, d] = key.split('-').map(Number);
++    const date = new Date(y, m - 1, d);
++    const tomorrow = new Date(
++      now.getFullYear(),
++      now.getMonth(),
++      now.getDate() + 1
++    );
++    const weekday = intl.formatDate(date, {
++      weekday: 'long',
++      day: 'numeric',
++      month: 'long',
++    });
++    if (key === todayKey)
++      return `${intl.formatMessage(messages.today)} · ${weekday}`;
++    if (key === isoDay(tomorrow))
++      return `${intl.formatMessage(messages.tomorrow)} · ${weekday}`;
++    return weekday;
++  };
++
++  const filters: { key: MediaFilter; label: string }[] = [
++    { key: 'all', label: intl.formatMessage(messages.all) },
++    { key: 'tv', label: intl.formatMessage(messages.series) },
++    { key: 'movie', label: intl.formatMessage(messages.movies) },
++  ];
++
++  return (
++    <>
++      <PageTitle title={intl.formatMessage(messages.calendar)} />
++      <div className="mb-6 flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
++        <Header subtext={intl.formatMessage(messages.subtext)}>
++          {intl.formatMessage(messages.calendar)}
++        </Header>
++        <div className="flex flex-wrap items-center gap-2">
++          <span className="isolate inline-flex rounded-md shadow-sm">
++            {filters.map((f, i) => (
++              <button
++                key={f.key}
++                type="button"
++                onClick={() => setFilter(f.key)}
++                className={`relative inline-flex items-center border border-gray-500 px-3 py-2 text-sm font-medium focus:z-10 ${
++                  i === 0 ? 'rounded-l-md' : '-ml-px'
++                } ${i === filters.length - 1 ? 'rounded-r-md' : ''} ${
++                  filter === f.key
++                    ? 'bg-indigo-600 text-white'
++                    : 'bg-gray-800 text-gray-300 hover:bg-gray-700'
++                }`}
++              >
++                {f.label}
++              </button>
++            ))}
++          </span>
++          <Button
++            buttonType="ghost"
++            aria-label={intl.formatMessage(messages.previousMonth)}
++            onClick={() =>
++              setMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))
++            }
++          >
++            <ChevronLeftIcon />
++          </Button>
++          <span className="w-36 text-center text-lg font-semibold text-white">
++            {intl.formatDate(month, { month: 'long', year: 'numeric' })}
++          </span>
++          <Button
++            buttonType="ghost"
++            aria-label={intl.formatMessage(messages.nextMonth)}
++            onClick={() =>
++              setMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1))
++            }
++          >
++            <ChevronRightIcon />
++          </Button>
++          {!isCurrentMonth && (
++            <Button
++              buttonType="default"
++              onClick={() =>
++                setMonth(new Date(now.getFullYear(), now.getMonth(), 1))
++              }
++            >
++              {intl.formatMessage(messages.today)}
++            </Button>
++          )}
++        </div>
++      </div>
++      {data?.failedServers.length ? (
++        <div className="mb-4 rounded-md bg-yellow-600/20 px-4 py-2 text-sm text-yellow-200 ring-1 ring-yellow-600/50">
++          {intl.formatMessage(messages.failedServers, {
++            servers: data.failedServers.join(', '),
++          })}
++        </div>
++      ) : null}
++      {error ? (
++        <div className="py-24 text-center text-gray-400">
++          {intl.formatMessage(messages.loadError)}
++        </div>
++      ) : !data ? (
++        <LoadingSpinner />
++      ) : days.length === 0 ? (
++        <div className="py-24 text-center text-gray-400">
++          {intl.formatMessage(messages.noItems)}
++        </div>
++      ) : (
++        <div className="space-y-6">
++          {days.map(([key, items]) => (
++            <div
++              key={key}
++              ref={key === anchorDay ? todayRef : undefined}
++              className={`scroll-mt-20 ${key < todayKey ? 'opacity-60' : ''}`}
++            >
++              <h3
++                className={`mb-2 text-lg font-semibold ${
++                  key === todayKey ? 'text-indigo-400' : 'text-gray-200'
++                }`}
++              >
++                {dayLabel(key)}
++              </h3>
++              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
++                {items.map((item) => (
++                  <CalendarEntry
++                    key={`${item.mediaType}-${item.tmdbId}-${item.seasonNumber}-${item.episodeNumber}-${item.releaseType}-${item.title}`}
++                    item={item}
++                  />
++                ))}
++              </div>
++            </div>
++          ))}
++        </div>
++      )}
++    </>
++  );
++};
++
++export default Calendar;
+diff --git a/src/components/Layout/MobileMenu/index.tsx b/src/components/Layout/MobileMenu/index.tsx
+index 251081ae..75d3512e 100644
+--- a/src/components/Layout/MobileMenu/index.tsx
++++ b/src/components/Layout/MobileMenu/index.tsx
+@@ -4,6 +4,7 @@ import useClickOutside from '@app/hooks/useClickOutside';
+ import { Permission, useUser } from '@app/hooks/useUser';
+ import { Transition } from '@headlessui/react';
+ import {
++  CalendarDaysIcon,
+   ClockIcon,
+   CogIcon,
+   EllipsisHorizontalIcon,
+@@ -15,6 +16,7 @@ import {
+   UsersIcon,
+ } from '@heroicons/react/24/outline';
+ import {
++  CalendarDaysIcon as FilledCalendarDaysIcon,
+   ClockIcon as FilledClockIcon,
+   CogIcon as FilledCogIcon,
+   ExclamationTriangleIcon as FilledExclamationTriangleIcon,
+@@ -92,6 +94,13 @@ const MobileMenu = ({
+       svgIconSelected: <FilledTvIcon className="h-6 w-6" />,
+       activeRegExp: /^\/discover\/tv$/,
+     },
++    {
++      href: '/calendar',
++      content: intl.formatMessage(menuMessages.calendar),
++      svgIcon: <CalendarDaysIcon className="h-6 w-6" />,
++      svgIconSelected: <FilledCalendarDaysIcon className="h-6 w-6" />,
++      activeRegExp: /^\/calendar/,
++    },
+     {
+       href: '/requests',
+       content: intl.formatMessage(menuMessages.requests),
+diff --git a/src/components/Layout/Sidebar/index.tsx b/src/components/Layout/Sidebar/index.tsx
+index 5da3719b..811587b8 100644
+--- a/src/components/Layout/Sidebar/index.tsx
++++ b/src/components/Layout/Sidebar/index.tsx
+@@ -5,6 +5,7 @@ import { Permission, useUser } from '@app/hooks/useUser';
+ import defineMessages from '@app/utils/defineMessages';
+ import { Transition, TransitionChild } from '@headlessui/react';
+ import {
++  CalendarDaysIcon,
+   ClockIcon,
+   CogIcon,
+   ExclamationTriangleIcon,
+@@ -26,6 +27,7 @@ export const menuMessages = defineMessages('components.Layout.Sidebar', {
+   browsemovies: 'Movies',
+   browsetv: 'Series',
+   requests: 'Requests',
++  calendar: 'Calendar',
+   blocklist: 'Blocklist',
+   issues: 'Issues',
+   users: 'Users',
+@@ -71,6 +73,12 @@ const SidebarLinks: SidebarLinkProps[] = [
+     svgIcon: <TvIcon className="mr-3 h-6 w-6" />,
+     activeRegExp: /^\/discover\/tv$/,
+   },
++  {
++    href: '/calendar',
++    messagesKey: 'calendar',
++    svgIcon: <CalendarDaysIcon className="mr-3 h-6 w-6" />,
++    activeRegExp: /^\/calendar/,
++  },
+   {
+     href: '/requests',
+     messagesKey: 'requests',
+diff --git a/src/components/MovieDetails/MovieRecommendations.tsx b/src/components/MovieDetails/MovieRecommendations.tsx
+index ba8f7dd0..4398ab69 100644
+--- a/src/components/MovieDetails/MovieRecommendations.tsx
++++ b/src/components/MovieDetails/MovieRecommendations.tsx
+@@ -1,6 +1,9 @@
+ import Header from '@app/components/Common/Header';
+ import ListView from '@app/components/Common/ListView';
+ import PageTitle from '@app/components/Common/PageTitle';
++import RelatedFilters, {
++  useRelatedFilters,
++} from '@app/components/RelatedFilters';
+ import useDiscover from '@app/hooks/useDiscover';
+ import ErrorPage from '@app/pages/_error';
+ import defineMessages from '@app/utils/defineMessages';
+@@ -21,6 +24,7 @@ const MovieRecommendations = () => {
+   const { data: movieData } = useSWR<MovieDetails>(
+     `/api/v1/movie/${router.query.movieId}`
+   );
++  const { filters, setFilters, queryOptions } = useRelatedFilters();
+   const {
+     isLoadingInitialData,
+     isEmpty,
+@@ -30,7 +34,8 @@ const MovieRecommendations = () => {
+     fetchMore,
+     error,
+   } = useDiscover<MovieResult>(
+-    `/api/v1/movie/${router.query.movieId}/recommendations`
++    `/api/v1/movie/${router.query.movieId}/recommendations`,
++    queryOptions
+   );
+ 
+   if (error) {
+@@ -53,6 +58,7 @@ const MovieRecommendations = () => {
+           {intl.formatMessage(messages.recommendations)}
+         </Header>
+       </div>
++      <RelatedFilters filters={filters} setFilters={setFilters} />
+       <ListView
+         items={titles}
+         isEmpty={isEmpty}
+diff --git a/src/components/MovieDetails/MovieSimilar.tsx b/src/components/MovieDetails/MovieSimilar.tsx
+index e82b4fe8..4e745446 100644
+--- a/src/components/MovieDetails/MovieSimilar.tsx
++++ b/src/components/MovieDetails/MovieSimilar.tsx
+@@ -1,6 +1,9 @@
+ import Header from '@app/components/Common/Header';
+ import ListView from '@app/components/Common/ListView';
+ import PageTitle from '@app/components/Common/PageTitle';
++import RelatedFilters, {
++  useRelatedFilters,
++} from '@app/components/RelatedFilters';
+ import useDiscover from '@app/hooks/useDiscover';
+ import ErrorPage from '@app/pages/_error';
+ import defineMessages from '@app/utils/defineMessages';
+@@ -21,6 +24,7 @@ const MovieSimilar = () => {
+   const { data: movieData } = useSWR<MovieDetails>(
+     `/api/v1/movie/${router.query.movieId}`
+   );
++  const { filters, setFilters, queryOptions } = useRelatedFilters();
+   const {
+     isLoadingInitialData,
+     isEmpty,
+@@ -29,7 +33,10 @@ const MovieSimilar = () => {
+     titles,
+     fetchMore,
+     error,
+-  } = useDiscover<MovieResult>(`/api/v1/movie/${router.query.movieId}/similar`);
++  } = useDiscover<MovieResult>(
++    `/api/v1/movie/${router.query.movieId}/similar`,
++    queryOptions
++  );
+ 
+   if (error) {
+     return <ErrorPage statusCode={500} />;
+@@ -51,6 +58,7 @@ const MovieSimilar = () => {
+           {intl.formatMessage(messages.similar)}
+         </Header>
+       </div>
++      <RelatedFilters filters={filters} setFilters={setFilters} />
+       <ListView
+         items={titles}
+         isEmpty={isEmpty}
+diff --git a/src/components/RelatedFilters/index.tsx b/src/components/RelatedFilters/index.tsx
+new file mode 100644
+index 00000000..945e2802
+--- /dev/null
++++ b/src/components/RelatedFilters/index.tsx
+@@ -0,0 +1,177 @@
++import defineMessages from '@app/utils/defineMessages';
++import type { Language } from '@server/lib/settings';
++import { sortBy } from 'lodash';
++import { useEffect, useMemo, useState } from 'react';
++import { useIntl } from 'react-intl';
++import Select from 'react-select';
++import useSWR from 'swr';
++
++const messages = defineMessages('components.RelatedFilters', {
++  hideLanguages: 'Hide Languages',
++  noLanguagesHidden: 'None',
++  minRating: 'Minimum Rating',
++  minVotes: 'Minimum Votes',
++  any: 'Any',
++  ratingOption: '{rating}+',
++  votesOption: '{votes}+',
++});
++
++export interface RelatedFilterValues {
++  excludeLanguages?: string;
++  voteAverageGte?: number;
++  voteCountGte?: number;
++}
++
++const STORAGE_KEY = 'related-filters';
++const RATINGS = [5, 6, 6.5, 7, 7.5, 8];
++const VOTES = [50, 100, 500, 1000, 2000, 5000];
++
++const readStored = (): RelatedFilterValues => {
++  if (typeof window === 'undefined') return {};
++  try {
++    const parsed = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? '{}');
++    return {
++      excludeLanguages:
++        typeof parsed.excludeLanguages === 'string' && parsed.excludeLanguages
++          ? parsed.excludeLanguages
++          : undefined,
++      voteAverageGte: Number(parsed.voteAverageGte) || undefined,
++      voteCountGte: Number(parsed.voteCountGte) || undefined,
++    };
++  } catch {
++    return {};
++  }
++};
++
++/**
++ * Filters for the Recommendations and Similar lists. Remembered in this
++ * browser, so the same choices apply on every title's lists.
++ */
++export const useRelatedFilters = () => {
++  const [filters, setFiltersState] = useState<RelatedFilterValues>({});
++
++  useEffect(() => {
++    setFiltersState(readStored());
++  }, []);
++
++  const setFilters = (next: RelatedFilterValues) => {
++    setFiltersState(next);
++    try {
++      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
++    } catch {
++      // Storage unavailable; the filters still apply for this page.
++    }
++  };
++
++  // Only defined values, so the request carries no empty parameters.
++  const queryOptions = Object.fromEntries(
++    Object.entries(filters).filter(([, value]) => value !== undefined)
++  );
++
++  return { filters, setFilters, queryOptions };
++};
++
++const selectClass =
++  'w-full rounded-md border border-gray-500 bg-gray-700 text-sm text-white';
++
++const RelatedFilters = ({
++  filters,
++  setFilters,
++}: {
++  filters: RelatedFilterValues;
++  setFilters: (next: RelatedFilterValues) => void;
++}) => {
++  const intl = useIntl();
++  const { data: languages } = useSWR<Language[]>('/api/v1/languages');
++  const languageOptions = useMemo(
++    () =>
++      sortBy(
++        (languages ?? []).map((language) => ({
++          value: language.iso_639_1,
++          label:
++            intl.formatDisplayName(language.iso_639_1, {
++              type: 'language',
++              fallback: 'none',
++            }) ?? language.english_name,
++        })),
++        'label'
++      ),
++    [intl, languages]
++  );
++  const hidden = filters.excludeLanguages?.split('|') ?? [];
++
++  return (
++    <div className="mb-5 grid grid-cols-1 gap-3 sm:grid-cols-4">
++      <div className="sm:col-span-2">
++        <span className="mb-1 block text-sm font-semibold text-gray-300">
++          {intl.formatMessage(messages.hideLanguages)}
++        </span>
++        <Select<{ value: string; label: string }, true>
++          isMulti
++          className="react-select-container"
++          classNamePrefix="react-select"
++          placeholder={intl.formatMessage(messages.noLanguagesHidden)}
++          options={languageOptions}
++          value={languageOptions.filter((option) =>
++            hidden.includes(option.value)
++          )}
++          onChange={(selected) =>
++            setFilters({
++              ...filters,
++              excludeLanguages:
++                selected.map((option) => option.value).join('|') || undefined,
++            })
++          }
++        />
++      </div>
++      <label className="block">
++        <span className="mb-1 block text-sm font-semibold text-gray-300">
++          {intl.formatMessage(messages.minRating)}
++        </span>
++        <select
++          className={selectClass}
++          value={filters.voteAverageGte ?? ''}
++          onChange={(e) =>
++            setFilters({
++              ...filters,
++              voteAverageGte: Number(e.target.value) || undefined,
++            })
++          }
++        >
++          <option value="">{intl.formatMessage(messages.any)}</option>
++          {RATINGS.map((rating) => (
++            <option key={rating} value={rating}>
++              {intl.formatMessage(messages.ratingOption, { rating })}
++            </option>
++          ))}
++        </select>
++      </label>
++      <label className="block">
++        <span className="mb-1 block text-sm font-semibold text-gray-300">
++          {intl.formatMessage(messages.minVotes)}
++        </span>
++        <select
++          className={selectClass}
++          value={filters.voteCountGte ?? ''}
++          onChange={(e) =>
++            setFilters({
++              ...filters,
++              voteCountGte: Number(e.target.value) || undefined,
++            })
++          }
++        >
++          <option value="">{intl.formatMessage(messages.any)}</option>
++          {VOTES.map((votes) => (
++            <option key={votes} value={votes}>
++              {intl.formatMessage(messages.votesOption, {
++                votes: intl.formatNumber(votes),
++              })}
++            </option>
++          ))}
++        </select>
++      </label>
++    </div>
++  );
++};
++
++export default RelatedFilters;
+diff --git a/src/components/TvDetails/TvRecommendations.tsx b/src/components/TvDetails/TvRecommendations.tsx
+index e0833bf2..967e36d4 100644
+--- a/src/components/TvDetails/TvRecommendations.tsx
++++ b/src/components/TvDetails/TvRecommendations.tsx
+@@ -1,6 +1,9 @@
+ import Header from '@app/components/Common/Header';
+ import ListView from '@app/components/Common/ListView';
+ import PageTitle from '@app/components/Common/PageTitle';
++import RelatedFilters, {
++  useRelatedFilters,
++} from '@app/components/RelatedFilters';
+ import useDiscover from '@app/hooks/useDiscover';
+ import ErrorPage from '@app/pages/_error';
+ import defineMessages from '@app/utils/defineMessages';
+@@ -19,6 +22,7 @@ const TvRecommendations = () => {
+   const router = useRouter();
+   const intl = useIntl();
+   const { data: tvData } = useSWR<TvDetails>(`/api/v1/tv/${router.query.tvId}`);
++  const { filters, setFilters, queryOptions } = useRelatedFilters();
+   const {
+     isLoadingInitialData,
+     isEmpty,
+@@ -27,7 +31,10 @@ const TvRecommendations = () => {
+     titles,
+     fetchMore,
+     error,
+-  } = useDiscover<TvResult>(`/api/v1/tv/${router.query.tvId}/recommendations`);
++  } = useDiscover<TvResult>(
++    `/api/v1/tv/${router.query.tvId}/recommendations`,
++    queryOptions
++  );
+ 
+   if (error) {
+     return <ErrorPage statusCode={500} />;
+@@ -49,6 +56,7 @@ const TvRecommendations = () => {
+           {intl.formatMessage(messages.recommendations)}
+         </Header>
+       </div>
++      <RelatedFilters filters={filters} setFilters={setFilters} />
+       <ListView
+         items={titles}
+         isEmpty={isEmpty}
+diff --git a/src/components/TvDetails/TvSimilar.tsx b/src/components/TvDetails/TvSimilar.tsx
+index 38b79e62..5d7ca0ef 100644
+--- a/src/components/TvDetails/TvSimilar.tsx
++++ b/src/components/TvDetails/TvSimilar.tsx
+@@ -1,6 +1,9 @@
+ import Header from '@app/components/Common/Header';
+ import ListView from '@app/components/Common/ListView';
+ import PageTitle from '@app/components/Common/PageTitle';
++import RelatedFilters, {
++  useRelatedFilters,
++} from '@app/components/RelatedFilters';
+ import useDiscover from '@app/hooks/useDiscover';
+ import ErrorPage from '@app/pages/_error';
+ import defineMessages from '@app/utils/defineMessages';
+@@ -19,6 +22,7 @@ const TvSimilar = () => {
+   const router = useRouter();
+   const intl = useIntl();
+   const { data: tvData } = useSWR<TvDetails>(`/api/v1/tv/${router.query.tvId}`);
++  const { filters, setFilters, queryOptions } = useRelatedFilters();
+   const {
+     isLoadingInitialData,
+     isEmpty,
+@@ -27,7 +31,10 @@ const TvSimilar = () => {
+     titles,
+     fetchMore,
+     error,
+-  } = useDiscover<TvResult>(`/api/v1/tv/${router.query.tvId}/similar`);
++  } = useDiscover<TvResult>(
++    `/api/v1/tv/${router.query.tvId}/similar`,
++    queryOptions
++  );
+ 
+   if (error) {
+     return <ErrorPage statusCode={500} />;
+@@ -47,6 +54,7 @@ const TvSimilar = () => {
+           {intl.formatMessage(messages.similar)}
+         </Header>
+       </div>
++      <RelatedFilters filters={filters} setFilters={setFilters} />
+       <ListView
+         items={titles}
+         isEmpty={isEmpty}
+diff --git a/src/i18n/locale/en.json b/src/i18n/locale/en.json
+index b726ff0e..b1549048 100644
+--- a/src/i18n/locale/en.json
++++ b/src/i18n/locale/en.json
+@@ -16,6 +16,23 @@
+   "components.Blocklist.mediaTmdbId": "tmdb Id",
+   "components.Blocklist.mediaType": "Type",
+   "components.Blocklist.showAllBlocklisted": "Show All Blocklisted Media",
++  "components.Calendar.all": "All",
++  "components.Calendar.calendar": "Calendar",
++  "components.Calendar.digital": "Digital Release",
++  "components.Calendar.downloaded": "Downloaded",
++  "components.Calendar.episode": "S{season}E{episode}",
++  "components.Calendar.failedServers": "Could not reach: {servers}",
++  "components.Calendar.inCinemas": "In Cinemas",
++  "components.Calendar.loadError": "Unable to load the calendar.",
++  "components.Calendar.movies": "Movies",
++  "components.Calendar.nextMonth": "Next month",
++  "components.Calendar.noItems": "Nothing scheduled this month.",
++  "components.Calendar.physical": "Physical Release",
++  "components.Calendar.previousMonth": "Previous month",
++  "components.Calendar.series": "Series",
++  "components.Calendar.subtext": "Upcoming episodes and movie releases for everything Sonarr and Radarr are monitoring.",
++  "components.Calendar.today": "Today",
++  "components.Calendar.tomorrow": "Tomorrow",
+   "components.CollectionDetails.numberofmovies": "{count} Movies",
+   "components.CollectionDetails.overview": "Overview",
+   "components.CollectionDetails.removefromblocklistpartialcount": "{removeLabel} ({count, plural, one {# movie} other {# movies}})",
+@@ -102,9 +119,9 @@
+   "components.Discover.FilterSlideover.removingFilterError": "Unable to remove Filters",
+   "components.Discover.FilterSlideover.runtime": "Runtime",
+   "components.Discover.FilterSlideover.runtimeText": "{minValue}-{maxValue} minute runtime",
+-  "components.Discover.FilterSlideover.showType": "Show Type",
+   "components.Discover.FilterSlideover.saveActiveFilters": "Save Active Filters",
+   "components.Discover.FilterSlideover.savingFilterError": "Unable to save Filters",
++  "components.Discover.FilterSlideover.showType": "Show Type",
+   "components.Discover.FilterSlideover.status": "Status",
+   "components.Discover.FilterSlideover.streamingservices": "Streaming Services",
+   "components.Discover.FilterSlideover.studio": "Studio",
+@@ -273,6 +290,7 @@
+   "components.Layout.Sidebar.blocklist": "Blocklist",
+   "components.Layout.Sidebar.browsemovies": "Movies",
+   "components.Layout.Sidebar.browsetv": "Series",
++  "components.Layout.Sidebar.calendar": "Calendar",
+   "components.Layout.Sidebar.dashboard": "Discover",
+   "components.Layout.Sidebar.issues": "Issues",
+   "components.Layout.Sidebar.requests": "Requests",
+@@ -527,6 +545,13 @@
+   "components.QuotaSelector.unlimited": "Unlimited",
+   "components.RegionSelector.regionDefault": "All Regions",
+   "components.RegionSelector.regionServerDefault": "Default ({region})",
++  "components.RelatedFilters.any": "Any",
++  "components.RelatedFilters.hideLanguages": "Hide Languages",
++  "components.RelatedFilters.minRating": "Minimum Rating",
++  "components.RelatedFilters.minVotes": "Minimum Votes",
++  "components.RelatedFilters.noLanguagesHidden": "None",
++  "components.RelatedFilters.ratingOption": "{rating}+",
++  "components.RelatedFilters.votesOption": "{votes}+",
+   "components.RequestBlock.approve": "Approve Request",
+   "components.RequestBlock.decline": "Decline Request",
+   "components.RequestBlock.delete": "Delete Request",
+@@ -677,8 +702,8 @@
+   "components.Selector.allStatuses": "All Statuses",
+   "components.Selector.allStudios": "All Studios",
+   "components.Selector.canceled": "Canceled",
+-  "components.Selector.documentary": "Documentary",
+   "components.Selector.clearAll": "Clear All",
++  "components.Selector.documentary": "Documentary",
+   "components.Selector.ended": "Ended",
+   "components.Selector.inProduction": "In Production",
+   "components.Selector.miniseries": "Miniseries",
+diff --git a/src/pages/calendar.tsx b/src/pages/calendar.tsx
+new file mode 100644
+index 00000000..4e20be40
+--- /dev/null
++++ b/src/pages/calendar.tsx
+@@ -0,0 +1,8 @@
++import Calendar from '@app/components/Calendar';
++import type { NextPage } from 'next';
++
++const CalendarPage: NextPage = () => {
++  return <Calendar />;
++};
++
++export default CalendarPage;
+-- 
+2.54.0 (Apple Git-157)
+

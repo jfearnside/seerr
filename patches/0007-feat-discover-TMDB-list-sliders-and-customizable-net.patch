@@ -1,0 +1,3515 @@
+From 1f8bbb70211a00b58d785b66349d917841333782 Mon Sep 17 00:00:00 2001
+From: John Fearnside <29286841+jfearnside@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 19:18:57 -0700
+Subject: [PATCH 7/9] feat(discover): TMDB list sliders and customizable
+ network/studio sliders
+
+Ports seerr-team/seerr#3607 (TMDB lists as custom sliders) and
+seerr-team/seerr#3571 (customizable Networks and Studios sliders,
+includes a migration that widens discover_slider.data to text).
+Also points useSavedFilters at the discover filter schema.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../e2e/settings/discover-customization.cy.ts | 175 +++++++
+ seerr-api.yml                                 |  79 +++
+ server/api/themoviedb/index.ts                |  25 +
+ server/api/themoviedb/interfaces.ts           |  15 +
+ server/constants/discover.ts                  |  38 ++
+ server/constants/error.ts                     |   4 +
+ server/entity/DiscoverSlider.ts               |   4 +-
+ server/lib/discoverBrands.ts                  |  44 ++
+ server/lib/discoverNetworks.test.ts           | 204 ++++++++
+ server/lib/discoverNetworks.ts                |  26 +
+ server/lib/discoverStudios.test.ts            | 101 ++++
+ server/lib/discoverStudios.ts                 |  26 +
+ ...300000000-AlterDiscoverSliderDataToText.ts |  17 +
+ ...300000000-AlterDiscoverSliderDataToText.ts |  99 ++++
+ server/routes/discover.ts                     |  92 ++++
+ server/routes/settings/discover.test.ts       | 477 ++++++++++++++++++
+ server/routes/settings/discover.ts            |  92 +++-
+ .../{CompanyCard => BrandCard}/index.tsx      |   6 +-
+ .../Discover/BrandListEditor/index.tsx        | 281 +++++++++++
+ .../Discover/CreateSlider/index.tsx           | 107 ++--
+ .../Discover/DiscoverSliderEdit/index.tsx     |  13 +-
+ .../Discover/DiscoverTmdbList/index.tsx       |  51 ++
+ .../Discover/NetworkSlider/Editor.tsx         |  59 +++
+ .../Discover/NetworkSlider/index.tsx          | 181 ++-----
+ .../Discover/StudioSlider/Editor.tsx          |  56 ++
+ .../Discover/StudioSlider/index.tsx           | 115 ++---
+ src/components/Discover/brandLists.ts         |  60 +++
+ src/components/Discover/constants.ts          |   1 +
+ src/components/Discover/index.tsx             | 161 +++++-
+ src/components/Discover/networks.ts           |  61 +++
+ src/components/Discover/studios.ts            |  48 ++
+ src/components/MediaSlider/index.tsx          |   5 +-
+ src/hooks/useDiscover.ts                      |   7 +-
+ src/hooks/useSavedFilters.ts                  |   2 +-
+ src/i18n/locale/en.json                       |  37 +-
+ src/pages/discover/list/[listId].tsx          |   8 +
+ 36 files changed, 2469 insertions(+), 308 deletions(-)
+ create mode 100644 server/lib/discoverBrands.ts
+ create mode 100644 server/lib/discoverNetworks.test.ts
+ create mode 100644 server/lib/discoverNetworks.ts
+ create mode 100644 server/lib/discoverStudios.test.ts
+ create mode 100644 server/lib/discoverStudios.ts
+ create mode 100644 server/migration/postgres/1789300000000-AlterDiscoverSliderDataToText.ts
+ create mode 100644 server/migration/sqlite/1789300000000-AlterDiscoverSliderDataToText.ts
+ create mode 100644 server/routes/settings/discover.test.ts
+ rename src/components/{CompanyCard => BrandCard}/index.tsx (91%)
+ create mode 100644 src/components/Discover/BrandListEditor/index.tsx
+ create mode 100644 src/components/Discover/DiscoverTmdbList/index.tsx
+ create mode 100644 src/components/Discover/NetworkSlider/Editor.tsx
+ create mode 100644 src/components/Discover/StudioSlider/Editor.tsx
+ create mode 100644 src/components/Discover/brandLists.ts
+ create mode 100644 src/components/Discover/networks.ts
+ create mode 100644 src/components/Discover/studios.ts
+ create mode 100644 src/pages/discover/list/[listId].tsx
+
+diff --git a/cypress/e2e/settings/discover-customization.cy.ts b/cypress/e2e/settings/discover-customization.cy.ts
+index 01487af8..c48ce998 100644
+--- a/cypress/e2e/settings/discover-customization.cy.ts
++++ b/cypress/e2e/settings/discover-customization.cy.ts
+@@ -162,4 +162,179 @@ describe('Discover Customization', () => {
+       .first()
+       .should('not.contain', sliderTitle);
+   });
++
++  describe('Networks slider editor', () => {
++    const addNetwork = (id: string) => {
++      cy.get('[data-testid=discover-network-editor]')
++        .find('input')
++        .type(`${id}{enter}`);
++    };
++
++    beforeEach(() => {
++      cy.visit('/');
++      cy.get('[data-testid=discover-start-editing]').click();
++      cy.get('[data-testid=discover-network-editor]').should('be.visible');
++    });
++
++    it('shows a success toast when a network is added', () => {
++      cy.intercept('GET', '/api/v1/network/2697', {
++        body: { id: 2697, name: 'AcornTV', logoPath: '/acorntv.png' },
++      }).as('getNetwork');
++
++      addNetwork('2697');
++      cy.wait('@getNetwork');
++
++      cy.contains('AcornTV has been added to the list.').should('be.visible');
++      cy.get('[data-testid=discover-network-editor]')
++        .find('li')
++        .last()
++        .should('contain', 'AcornTV');
++      cy.get('[data-testid=discover-network-editor]')
++        .find('input')
++        .should('have.value', '');
++    });
++
++    it('does not add a network that is already in the list', () => {
++      cy.intercept('GET', '/api/v1/network/2697', {
++        body: { id: 2697, name: 'AcornTV', logoPath: '/acorntv.png' },
++      }).as('getNetwork');
++
++      addNetwork('2697');
++      cy.wait('@getNetwork');
++      cy.contains('AcornTV has been added to the list.').should('be.visible');
++
++      addNetwork('2697');
++
++      cy.contains('AcornTV is already in the list.').should('be.visible');
++      cy.get('[data-testid=discover-network-editor]')
++        .find('li')
++        .filter(':contains("AcornTV")')
++        .should('have.length', 1);
++    });
++
++    it('does not add a network without a logo', () => {
++      cy.intercept('GET', '/api/v1/network/9999', {
++        body: { id: 9999, name: 'No Logo TV' },
++      }).as('getNetwork');
++
++      addNetwork('9999');
++      cy.wait('@getNetwork');
++
++      cy.contains('No Logo TV has no logo, so it cannot be added.').should(
++        'be.visible'
++      );
++      cy.contains('has been added to the list.').should('not.exist');
++    });
++
++    it('shows an error when the network cannot be found', () => {
++      // The API responds with a 500 when TMDB cannot find the network
++      cy.intercept('GET', '/api/v1/network/8888', { statusCode: 500 }).as(
++        'getNetwork'
++      );
++
++      addNetwork('8888');
++      cy.wait('@getNetwork');
++
++      cy.contains('Could not find that network.').should('be.visible');
++      cy.contains('has been added to the list.').should('not.exist');
++    });
++  });
++
++  describe('Studios slider editor', () => {
++    const addStudio = (id: string) => {
++      cy.get('[data-testid=discover-studio-editor]')
++        .find('input')
++        .type(`${id}{enter}`);
++    };
++
++    beforeEach(() => {
++      cy.visit('/');
++      cy.get('[data-testid=discover-start-editing]').click();
++      cy.get('[data-testid=discover-studio-editor]').should('be.visible');
++    });
++
++    it('shows the default studios', () => {
++      cy.get('[data-testid=discover-studio-editor]')
++        .find('li')
++        .should('contain', 'Disney')
++        .and('contain', 'Pixar')
++        .and('contain', 'A24');
++    });
++
++    it('shows a success toast when a studio is added', () => {
++      cy.intercept('GET', '/api/v1/studio/1632', {
++        body: { id: 1632, name: 'Lionsgate', logoPath: '/lionsgate.png' },
++      }).as('getStudio');
++
++      addStudio('1632');
++      cy.wait('@getStudio');
++
++      cy.contains('Lionsgate has been added to the list.').should('be.visible');
++      cy.get('[data-testid=discover-studio-editor]')
++        .find('li')
++        .last()
++        .should('contain', 'Lionsgate');
++      cy.get('[data-testid=discover-studio-editor]')
++        .find('input')
++        .should('have.value', '');
++    });
++
++    it('does not add a studio that is already in the list', () => {
++      cy.intercept('GET', '/api/v1/studio/1632', {
++        body: { id: 1632, name: 'Lionsgate', logoPath: '/lionsgate.png' },
++      }).as('getStudio');
++
++      addStudio('1632');
++      cy.wait('@getStudio');
++      cy.contains('Lionsgate has been added to the list.').should('be.visible');
++
++      addStudio('1632');
++
++      cy.contains('Lionsgate is already in the list.').should('be.visible');
++      cy.get('[data-testid=discover-studio-editor]')
++        .find('li')
++        .filter(':contains("Lionsgate")')
++        .should('have.length', 1);
++    });
++
++    it('does not add a studio without a logo', () => {
++      cy.intercept('GET', '/api/v1/studio/9999', {
++        body: { id: 9999, name: 'No Logo Pictures' },
++      }).as('getStudio');
++
++      addStudio('9999');
++      cy.wait('@getStudio');
++
++      cy.contains(
++        'No Logo Pictures has no logo, so it cannot be added.'
++      ).should('be.visible');
++      cy.contains('has been added to the list.').should('not.exist');
++    });
++
++    it('shows an error when the studio cannot be found', () => {
++      // The API responds with a 500 when TMDB cannot find the studio
++      cy.intercept('GET', '/api/v1/studio/8888', { statusCode: 500 }).as(
++        'getStudio'
++      );
++
++      addStudio('8888');
++      cy.wait('@getStudio');
++
++      cy.contains('Could not find that studio.').should('be.visible');
++      cy.contains('has been added to the list.').should('not.exist');
++    });
++
++    it('does not change the networks list', () => {
++      cy.intercept('GET', '/api/v1/studio/1632', {
++        body: { id: 1632, name: 'Lionsgate', logoPath: '/lionsgate.png' },
++      }).as('getStudio');
++
++      addStudio('1632');
++      cy.wait('@getStudio');
++
++      cy.get('[data-testid=discover-network-editor]')
++        .find('li')
++        .should('not.contain', 'Lionsgate');
++    });
++  });
+ });
+diff --git a/seerr-api.yml b/seerr-api.yml
+index af6be0f6..c563b0f1 100644
+--- a/seerr-api.yml
++++ b/seerr-api.yml
+@@ -2107,6 +2107,10 @@ components:
+           type: boolean
+         data:
+           type: string
++          description: |
++            Extra data for the slider. For custom sliders this is the TMDB ID or search term the slider uses.
++            For the built-in Networks and Studios sliders it is a JSON encoded array of `{ id, name, logoPath }` objects
++            (at most 50), or `null` to use the default list of networks or studios.
+           example: '1234'
+           nullable: true
+       required:
+@@ -3910,6 +3914,19 @@ paths:
+                 type: array
+                 items:
+                   $ref: '#/components/schemas/DiscoverSlider'
++        '400':
++          description: The request body or the Networks or Studios slider list is invalid
++          content:
++            application/json:
++              schema:
++                type: object
++                properties:
++                  message:
++                    type: string
++                    description: |
++                      `TOO_MANY_NETWORKS` or `INVALID_NETWORK_LIST` when the Networks slider list is rejected,
++                      `TOO_MANY_STUDIOS` or `INVALID_STUDIO_LIST` when the Studios slider list is rejected.
++                    example: TOO_MANY_NETWORKS
+   /settings/discover/{sliderId}:
+     put:
+       summary: Update a single slider
+@@ -3938,6 +3955,7 @@ paths:
+                   example: 1
+                 data:
+                   type: string
++                  nullable: true
+                   example: '1'
+       responses:
+         '200':
+@@ -3946,6 +3964,18 @@ paths:
+             application/json:
+               schema:
+                 $ref: '#/components/schemas/DiscoverSlider'
++        '400':
++          description: The Networks or Studios slider list is invalid
++          content:
++            application/json:
++              schema:
++                type: object
++                properties:
++                  message:
++                    type: string
++                    description: |
++                      `TOO_MANY_NETWORKS`, `INVALID_NETWORK_LIST`, `TOO_MANY_STUDIOS` or `INVALID_STUDIO_LIST`.
++                    example: INVALID_NETWORK_LIST
+     delete:
+       summary: Delete slider by ID
+       description: Deletes the slider with the provided sliderId. Requires the `ADMIN` permission.
+@@ -6450,6 +6480,55 @@ paths:
+                         - $ref: '#/components/schemas/MovieResult'
+                         - $ref: '#/components/schemas/TvResult'
+                         - $ref: '#/components/schemas/PersonResult'
++  /discover/list/{listId}:
++    get:
++      summary: Get a TMDB list
++      description: Returns the movies and series from a public TMDB list.
++      tags:
++        - search
++      parameters:
++        - in: path
++          name: listId
++          required: true
++          schema:
++            type: string
++            pattern: '^[1-9]\d{0,11}$'
++          example: '8542986'
++        - in: query
++          name: page
++          schema:
++            type: number
++            minimum: 1
++            default: 1
++      responses:
++        '200':
++          description: Results
++          content:
++            application/json:
++              schema:
++                type: object
++                properties:
++                  page:
++                    type: number
++                    example: 1
++                  totalPages:
++                    type: number
++                    example: 1
++                  totalResults:
++                    type: number
++                    example: 20
++                  results:
++                    type: array
++                    items:
++                      anyOf:
++                        - $ref: '#/components/schemas/MovieResult'
++                        - $ref: '#/components/schemas/TvResult'
++        '400':
++          description: Invalid list ID or page
++        '404':
++          description: List not found or not public
++        '500':
++          description: Unable to retrieve the list
+   /discover/keyword/{keywordId}/movies:
+     get:
+       summary: Get movies from keyword
+diff --git a/server/api/themoviedb/index.ts b/server/api/themoviedb/index.ts
+index c670eee4..8a7ca691 100644
+--- a/server/api/themoviedb/index.ts
++++ b/server/api/themoviedb/index.ts
+@@ -13,6 +13,7 @@ import type {
+   TmdbKeyword,
+   TmdbKeywordSearchResponse,
+   TmdbLanguage,
++  TmdbListResponse,
+   TmdbMovieDetails,
+   TmdbNetwork,
+   TmdbPersonCombinedCredits,
+@@ -1134,6 +1135,30 @@ class TheMovieDb extends ExternalAPI implements TvShowProvider {
+     }
+   }
+ 
++  public async getList({
++    listId,
++    page = 1,
++    language = this.locale,
++  }: {
++    listId: number;
++    page?: number;
++    language?: string;
++  }): Promise<TmdbListResponse | null> {
++    try {
++      return await this.get<TmdbListResponse>(`/list/${listId}`, {
++        params: { page, language },
++      });
++    } catch (e) {
++      if (e.response?.status === 401 || e.response?.status === 404) {
++        return null;
++      }
++
++      throw new Error(`[TMDB] Failed to fetch list: ${e.message}`, {
++        cause: e,
++      });
++    }
++  }
++
+   public async getCollection({
+     collectionId,
+     language = this.locale,
+diff --git a/server/api/themoviedb/interfaces.ts b/server/api/themoviedb/interfaces.ts
+index cd68ccc7..226152b0 100644
+--- a/server/api/themoviedb/interfaces.ts
++++ b/server/api/themoviedb/interfaces.ts
+@@ -56,6 +56,21 @@ interface TmdbPaginatedResponse {
+   total_pages: number;
+ }
+ 
++export type TmdbListItem =
++  | TmdbTvResult
++  | (Omit<TmdbMovieResult, 'media_type'> & { media_type?: 'movie' });
++
++export interface TmdbListResponse extends TmdbPaginatedResponse {
++  id: number;
++  name: string;
++  description?: string;
++  created_by?: string;
++  iso_639_1?: string;
++  poster_path?: string;
++  item_count: number;
++  items: TmdbListItem[];
++}
++
+ export interface TmdbSearchMultiResponse extends TmdbPaginatedResponse {
+   results: (
+     | TmdbMovieResult
+diff --git a/server/constants/discover.ts b/server/constants/discover.ts
+index fda06822..12fb2644 100644
+--- a/server/constants/discover.ts
++++ b/server/constants/discover.ts
+@@ -1,4 +1,5 @@
+ import type DiscoverSlider from '@server/entity/DiscoverSlider';
++import { z } from 'zod';
+ 
+ export enum DiscoverSliderType {
+   RECENTLY_ADDED = 1,
+@@ -22,8 +23,45 @@ export enum DiscoverSliderType {
+   TMDB_NETWORK,
+   TMDB_MOVIE_STREAMING_SERVICES,
+   TMDB_TV_STREAMING_SERVICES,
++  TMDB_LIST,
+ }
+ 
++export const TMDB_LIST_ID_REGEX = /^[1-9]\d{0,11}$/;
++export const MAX_DISCOVER_NETWORKS = 50;
++export const MAX_DISCOVER_STUDIOS = 50;
++export const MAX_DISCOVER_BRAND_NAME_LENGTH = 200;
++
++// A single TMDB image path such as `/wwemzKWzjKYJFfCeiB57q3r4Bcm.png`. It must
++// start with a letter or digit, which rules out `/.` and `/..`.
++export const DISCOVER_BRAND_LOGO_PATH = /^\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
++
++// The Networks and Studios sliders both show a list of brands (TMDB networks
++// or production companies). This is shared by the server (when saving) and the
++// client (when reading and adding brands) so both sides accept exactly the
++// same list.
++export const discoverBrandSchema = z.object({
++  id: z.number().int().positive(),
++  name: z.string().trim().min(1).max(MAX_DISCOVER_BRAND_NAME_LENGTH),
++  logoPath: z.string().regex(DISCOVER_BRAND_LOGO_PATH),
++});
++
++// Also drops brands with an id that is already in the list
++export const discoverBrandsSchema = z
++  .array(discoverBrandSchema)
++  .transform((brands) => {
++    const seen = new Set<number>();
++
++    return brands.filter((brand) => {
++      if (seen.has(brand.id)) {
++        return false;
++      }
++
++      seen.add(brand.id);
++
++      return true;
++    });
++  });
++
+ export const defaultSliders: Partial<DiscoverSlider>[] = [
+   {
+     type: DiscoverSliderType.RECENTLY_ADDED,
+diff --git a/server/constants/error.ts b/server/constants/error.ts
+index 54640b20..a7972f0c 100644
+--- a/server/constants/error.ts
++++ b/server/constants/error.ts
+@@ -8,6 +8,10 @@ export enum ApiErrorCode {
+   ConnectionError = 'CONNECTION_ERROR',
+   SyncErrorGroupedFolders = 'SYNC_ERROR_GROUPED_FOLDERS',
+   SyncErrorNoLibraries = 'SYNC_ERROR_NO_LIBRARIES',
++  InvalidNetworkList = 'INVALID_NETWORK_LIST',
++  TooManyNetworks = 'TOO_MANY_NETWORKS',
++  InvalidStudioList = 'INVALID_STUDIO_LIST',
++  TooManyStudios = 'TOO_MANY_STUDIOS',
+   Unauthorized = 'UNAUTHORIZED',
+   Unknown = 'UNKNOWN',
+ }
+diff --git a/server/entity/DiscoverSlider.ts b/server/entity/DiscoverSlider.ts
+index c039b7d6..3267b765 100644
+--- a/server/entity/DiscoverSlider.ts
++++ b/server/entity/DiscoverSlider.ts
+@@ -52,8 +52,8 @@ class DiscoverSlider {
+   // use translations for them.
+   public title?: string;
+ 
+-  @Column({ nullable: true })
+-  public data?: string;
++  @Column({ type: 'text', nullable: true })
++  public data?: string | null;
+ 
+   @DbAwareColumn({ type: 'datetime', default: () => 'CURRENT_TIMESTAMP' })
+   public createdAt: Date;
+diff --git a/server/lib/discoverBrands.ts b/server/lib/discoverBrands.ts
+new file mode 100644
+index 00000000..06158d58
+--- /dev/null
++++ b/server/lib/discoverBrands.ts
+@@ -0,0 +1,44 @@
++import { discoverBrandsSchema } from '@server/constants/discover';
++
++interface SanitizeDiscoverBrandListOptions {
++  maxBrands: number;
++  // These let each slider keep its own error classes and error codes
++  createInvalidError: () => Error;
++  createTooManyError: () => Error;
++}
++
++// Validates the JSON list of brands (networks or studios) that is stored in
++// the data of a built-in slider. `null` and an empty string mean "use the
++// default list", while `[]` is a real, empty list.
++export const sanitizeDiscoverBrandList = (
++  data: string | null,
++  {
++    maxBrands,
++    createInvalidError,
++    createTooManyError,
++  }: SanitizeDiscoverBrandListOptions
++): string | null => {
++  if (data === null || data === '') {
++    return null;
++  }
++
++  let parsed: unknown;
++
++  try {
++    parsed = JSON.parse(data);
++  } catch {
++    throw createInvalidError();
++  }
++
++  const result = discoverBrandsSchema.safeParse(parsed);
++
++  if (!result.success) {
++    throw createInvalidError();
++  }
++
++  if (result.data.length > maxBrands) {
++    throw createTooManyError();
++  }
++
++  return JSON.stringify(result.data);
++};
+diff --git a/server/lib/discoverNetworks.test.ts b/server/lib/discoverNetworks.test.ts
+new file mode 100644
+index 00000000..c93ef4ed
+--- /dev/null
++++ b/server/lib/discoverNetworks.test.ts
+@@ -0,0 +1,204 @@
++import {
++  discoverBrandsSchema,
++  MAX_DISCOVER_NETWORKS,
++} from '@server/constants/discover';
++import { ApiErrorCode } from '@server/constants/error';
++import {
++  InvalidDiscoverNetworksError,
++  sanitizeDiscoverNetworks,
++  TooManyDiscoverNetworksError,
++} from '@server/lib/discoverNetworks';
++import assert from 'node:assert/strict';
++import { describe, it } from 'node:test';
++
++describe('sanitizeDiscoverNetworks', () => {
++  it('stores an empty value as the built-in default', () => {
++    assert.equal(sanitizeDiscoverNetworks(null), null);
++    assert.equal(sanitizeDiscoverNetworks(''), null);
++  });
++
++  it('keeps a valid network list and drops duplicates', () => {
++    const stored = sanitizeDiscoverNetworks(
++      JSON.stringify([
++        { id: 2697, name: ' AcornTV ', logoPath: '/logo.png' },
++        { id: 2697, name: 'AcornTV again', logoPath: '/other.png' },
++        { id: 4025, name: 'BritBox', logoPath: '/brit.png' },
++      ])
++    );
++
++    assert.equal(
++      stored,
++      JSON.stringify([
++        { id: 2697, name: 'AcornTV', logoPath: '/logo.png' },
++        { id: 4025, name: 'BritBox', logoPath: '/brit.png' },
++      ])
++    );
++  });
++
++  it('rejects a list of more than 50 networks', () => {
++    const networks = Array.from(
++      { length: MAX_DISCOVER_NETWORKS + 1 },
++      (_, index) => ({
++        id: index + 1,
++        name: `Network ${index + 1}`,
++        logoPath: '/logo.png',
++      })
++    );
++
++    assert.throws(
++      () => sanitizeDiscoverNetworks(JSON.stringify(networks)),
++      (error: unknown) => {
++        assert.ok(error instanceof TooManyDiscoverNetworksError);
++        assert.equal(error.message, ApiErrorCode.TooManyNetworks);
++        return true;
++      }
++    );
++  });
++
++  it('keeps an empty list as an empty list, not the default', () => {
++    assert.equal(sanitizeDiscoverNetworks('[]'), '[]');
++  });
++
++  it('accepts a real TMDB logo path', () => {
++    const list = JSON.stringify([
++      {
++        id: 213,
++        name: 'Netflix',
++        logoPath: '/wwemzKWzjKYJFfCeiB57q3r4Bcm.png',
++      },
++    ]);
++
++    assert.equal(sanitizeDiscoverNetworks(list), list);
++  });
++
++  it('rejects logo paths that are not a single safe file name', () => {
++    const invalidLogoPaths = [
++      'logo.png',
++      '/',
++      '/.',
++      '/..',
++      '/.hidden.png',
++      '/folder/logo.png',
++      '/logo.png?x=1',
++      `/${'a'.repeat(101)}`,
++    ];
++
++    for (const logoPath of invalidLogoPaths) {
++      assert.throws(
++        () =>
++          sanitizeDiscoverNetworks(
++            JSON.stringify([{ id: 1, name: 'Netflix', logoPath }])
++          ),
++        InvalidDiscoverNetworksError,
++        `expected ${logoPath} to be rejected`
++      );
++    }
++  });
++
++  it('rejects networks with an invalid id or name', () => {
++    const invalidNetworks = [
++      { id: 0, name: 'Netflix', logoPath: '/logo.png' },
++      { id: 1.5, name: 'Netflix', logoPath: '/logo.png' },
++      { id: 1, name: '   ', logoPath: '/logo.png' },
++      { id: 1, name: 'a'.repeat(201), logoPath: '/logo.png' },
++    ];
++
++    for (const network of invalidNetworks) {
++      assert.throws(
++        () => sanitizeDiscoverNetworks(JSON.stringify([network])),
++        InvalidDiscoverNetworksError
++      );
++    }
++  });
++
++  it('uses the invalid list code for other errors', () => {
++    assert.throws(
++      () => sanitizeDiscoverNetworks('not-json'),
++      (error: unknown) => {
++        assert.ok(error instanceof InvalidDiscoverNetworksError);
++        assert.ok(!(error instanceof TooManyDiscoverNetworksError));
++        assert.equal(error.message, ApiErrorCode.InvalidNetworkList);
++        return true;
++      }
++    );
++  });
++
++  it('gives the client the same trimmed, deduplicated list as the server', () => {
++    const result = discoverBrandsSchema.safeParse([
++      { id: 1, name: ' Netflix ', logoPath: '/logo.png' },
++      { id: 1, name: 'Netflix again', logoPath: '/other.png' },
++    ]);
++
++    assert.ok(result.success);
++    assert.deepEqual(result.data, [
++      { id: 1, name: 'Netflix', logoPath: '/logo.png' },
++    ]);
++  });
++
++  it('rejects a list that is not network data', () => {
++    assert.throws(
++      () => sanitizeDiscoverNetworks('not-json'),
++      InvalidDiscoverNetworksError
++    );
++    assert.throws(
++      () =>
++        sanitizeDiscoverNetworks(
++          JSON.stringify([{ id: 1, name: 'Netflix', logoPath: 'https://evil' }])
++        ),
++      InvalidDiscoverNetworksError
++    );
++  });
++
++  it('counts the limit after deduplicating duplicate network ids', () => {
++    const networks = [
++      ...Array.from({ length: 50 }, (_, index) => ({
++        id: index + 1,
++        name: `Network ${index + 1}`,
++        logoPath: '/logo.png',
++      })),
++      {
++        id: 1,
++        name: 'Duplicate Network',
++        logoPath: '/duplicate.png',
++      },
++    ];
++
++    const stored = sanitizeDiscoverNetworks(JSON.stringify(networks));
++
++    assert.equal(
++      stored,
++      JSON.stringify(
++        Array.from({ length: 50 }, (_, index) => ({
++          id: index + 1,
++          name: `Network ${index + 1}`,
++          logoPath: '/logo.png',
++        }))
++      )
++    );
++  });
++
++  it('rejects more than 50 unique networks even if duplicates are present', () => {
++    const networks = [
++      ...Array.from({ length: 50 }, (_, index) => ({
++        id: index + 1,
++        name: `Network ${index + 1}`,
++        logoPath: '/logo.png',
++      })),
++      {
++        id: 51,
++        name: 'Network 51',
++        logoPath: '/logo51.png',
++      },
++      {
++        id: 51,
++        name: 'Duplicate #51',
++        logoPath: '/logo51-dup.png',
++      },
++    ];
++
++    assert.throws(
++      () => sanitizeDiscoverNetworks(JSON.stringify(networks)),
++      TooManyDiscoverNetworksError
++    );
++  });
++});
+diff --git a/server/lib/discoverNetworks.ts b/server/lib/discoverNetworks.ts
+new file mode 100644
+index 00000000..8bbd43c5
+--- /dev/null
++++ b/server/lib/discoverNetworks.ts
+@@ -0,0 +1,26 @@
++import { MAX_DISCOVER_NETWORKS } from '@server/constants/discover';
++import { ApiErrorCode } from '@server/constants/error';
++import { sanitizeDiscoverBrandList } from '@server/lib/discoverBrands';
++
++// The message of these errors is an ApiErrorCode, which the client turns into
++// a translated message.
++export class InvalidDiscoverNetworksError extends Error {
++  constructor(message: string = ApiErrorCode.InvalidNetworkList) {
++    super(message);
++    this.name = 'InvalidDiscoverNetworksError';
++  }
++}
++
++export class TooManyDiscoverNetworksError extends InvalidDiscoverNetworksError {
++  constructor() {
++    super(ApiErrorCode.TooManyNetworks);
++    this.name = 'TooManyDiscoverNetworksError';
++  }
++}
++
++export const sanitizeDiscoverNetworks = (data: string | null): string | null =>
++  sanitizeDiscoverBrandList(data, {
++    maxBrands: MAX_DISCOVER_NETWORKS,
++    createInvalidError: () => new InvalidDiscoverNetworksError(),
++    createTooManyError: () => new TooManyDiscoverNetworksError(),
++  });
+diff --git a/server/lib/discoverStudios.test.ts b/server/lib/discoverStudios.test.ts
+new file mode 100644
+index 00000000..b080cab9
+--- /dev/null
++++ b/server/lib/discoverStudios.test.ts
+@@ -0,0 +1,101 @@
++import { MAX_DISCOVER_STUDIOS } from '@server/constants/discover';
++import { ApiErrorCode } from '@server/constants/error';
++import {
++  InvalidDiscoverStudiosError,
++  sanitizeDiscoverStudios,
++  TooManyDiscoverStudiosError,
++} from '@server/lib/discoverStudios';
++import assert from 'node:assert/strict';
++import { describe, it } from 'node:test';
++
++const studioList = (length: number) =>
++  Array.from({ length }, (_, index) => ({
++    id: index + 1,
++    name: `Studio ${index + 1}`,
++    logoPath: '/logo.png',
++  }));
++
++describe('sanitizeDiscoverStudios', () => {
++  it('stores an empty value as the built-in default', () => {
++    assert.equal(sanitizeDiscoverStudios(null), null);
++    assert.equal(sanitizeDiscoverStudios(''), null);
++  });
++
++  it('keeps a valid studio list and drops duplicates', () => {
++    const stored = sanitizeDiscoverStudios(
++      JSON.stringify([
++        { id: 2, name: ' Disney ', logoPath: '/disney.png' },
++        { id: 2, name: 'Disney again', logoPath: '/other.png' },
++        { id: 3, name: 'Pixar', logoPath: '/pixar.png' },
++      ])
++    );
++
++    assert.equal(
++      stored,
++      JSON.stringify([
++        { id: 2, name: 'Disney', logoPath: '/disney.png' },
++        { id: 3, name: 'Pixar', logoPath: '/pixar.png' },
++      ])
++    );
++  });
++
++  it('keeps an empty list as an empty list, not the default', () => {
++    assert.equal(sanitizeDiscoverStudios('[]'), '[]');
++  });
++
++  it('rejects a list of more than 50 studios', () => {
++    assert.throws(
++      () =>
++        sanitizeDiscoverStudios(
++          JSON.stringify(studioList(MAX_DISCOVER_STUDIOS + 1))
++        ),
++      (error: unknown) => {
++        assert.ok(error instanceof TooManyDiscoverStudiosError);
++        assert.equal(error.message, ApiErrorCode.TooManyStudios);
++        return true;
++      }
++    );
++  });
++
++  it('counts the limit after deduplicating duplicate studio ids', () => {
++    const studios = [
++      ...studioList(MAX_DISCOVER_STUDIOS),
++      { id: 1, name: 'Duplicate Studio', logoPath: '/duplicate.png' },
++    ];
++
++    assert.equal(
++      sanitizeDiscoverStudios(JSON.stringify(studios)),
++      JSON.stringify(studioList(MAX_DISCOVER_STUDIOS))
++    );
++  });
++
++  it('rejects studios with an invalid id, name or logo path', () => {
++    const invalidStudios = [
++      { id: 0, name: 'Disney', logoPath: '/logo.png' },
++      { id: 1.5, name: 'Disney', logoPath: '/logo.png' },
++      { id: 1, name: '   ', logoPath: '/logo.png' },
++      { id: 1, name: 'a'.repeat(201), logoPath: '/logo.png' },
++      { id: 1, name: 'Disney', logoPath: 'https://evil' },
++      { id: 1, name: 'Disney', logoPath: '/folder/logo.png' },
++    ];
++
++    for (const studio of invalidStudios) {
++      assert.throws(
++        () => sanitizeDiscoverStudios(JSON.stringify([studio])),
++        InvalidDiscoverStudiosError
++      );
++    }
++  });
++
++  it('uses the invalid studio list code for other errors', () => {
++    assert.throws(
++      () => sanitizeDiscoverStudios('not-json'),
++      (error: unknown) => {
++        assert.ok(error instanceof InvalidDiscoverStudiosError);
++        assert.ok(!(error instanceof TooManyDiscoverStudiosError));
++        assert.equal(error.message, ApiErrorCode.InvalidStudioList);
++        return true;
++      }
++    );
++  });
++});
+diff --git a/server/lib/discoverStudios.ts b/server/lib/discoverStudios.ts
+new file mode 100644
+index 00000000..d38138b1
+--- /dev/null
++++ b/server/lib/discoverStudios.ts
+@@ -0,0 +1,26 @@
++import { MAX_DISCOVER_STUDIOS } from '@server/constants/discover';
++import { ApiErrorCode } from '@server/constants/error';
++import { sanitizeDiscoverBrandList } from '@server/lib/discoverBrands';
++
++// The message of these errors is an ApiErrorCode, which the client turns into
++// a translated message.
++export class InvalidDiscoverStudiosError extends Error {
++  constructor(message: string = ApiErrorCode.InvalidStudioList) {
++    super(message);
++    this.name = 'InvalidDiscoverStudiosError';
++  }
++}
++
++export class TooManyDiscoverStudiosError extends InvalidDiscoverStudiosError {
++  constructor() {
++    super(ApiErrorCode.TooManyStudios);
++    this.name = 'TooManyDiscoverStudiosError';
++  }
++}
++
++export const sanitizeDiscoverStudios = (data: string | null): string | null =>
++  sanitizeDiscoverBrandList(data, {
++    maxBrands: MAX_DISCOVER_STUDIOS,
++    createInvalidError: () => new InvalidDiscoverStudiosError(),
++    createTooManyError: () => new TooManyDiscoverStudiosError(),
++  });
+diff --git a/server/migration/postgres/1789300000000-AlterDiscoverSliderDataToText.ts b/server/migration/postgres/1789300000000-AlterDiscoverSliderDataToText.ts
+new file mode 100644
+index 00000000..496445f9
+--- /dev/null
++++ b/server/migration/postgres/1789300000000-AlterDiscoverSliderDataToText.ts
+@@ -0,0 +1,17 @@
++import type { MigrationInterface, QueryRunner } from 'typeorm';
++
++export class AlterDiscoverSliderDataToText1789300000000 implements MigrationInterface {
++  name = 'AlterDiscoverSliderDataToText1789300000000';
++
++  public async up(queryRunner: QueryRunner): Promise<void> {
++    await queryRunner.query(
++      `ALTER TABLE "discover_slider" ALTER COLUMN "data" TYPE text`
++    );
++  }
++
++  public async down(queryRunner: QueryRunner): Promise<void> {
++    await queryRunner.query(
++      `ALTER TABLE "discover_slider" ALTER COLUMN "data" TYPE character varying`
++    );
++  }
++}
+diff --git a/server/migration/sqlite/1789300000000-AlterDiscoverSliderDataToText.ts b/server/migration/sqlite/1789300000000-AlterDiscoverSliderDataToText.ts
+new file mode 100644
+index 00000000..22698662
+--- /dev/null
++++ b/server/migration/sqlite/1789300000000-AlterDiscoverSliderDataToText.ts
+@@ -0,0 +1,99 @@
++import type { MigrationInterface, QueryRunner } from 'typeorm';
++
++export class AlterDiscoverSliderDataToText1789300000000 implements MigrationInterface {
++  name = 'AlterDiscoverSliderDataToText1789300000000';
++
++  public async up(queryRunner: QueryRunner): Promise<void> {
++    await queryRunner.query(
++      `ALTER TABLE "discover_slider" RENAME TO "discover_slider_old"`
++    );
++
++    await queryRunner.query(`
++      CREATE TABLE "discover_slider" (
++        "id" integer PRIMARY KEY AUTOINCREMENT NOT NULL,
++        "type" integer NOT NULL,
++        "order" integer NOT NULL,
++        "isBuiltIn" boolean NOT NULL DEFAULT (0),
++        "enabled" boolean NOT NULL DEFAULT (1),
++        "title" varchar,
++        "data" text,
++        "createdAt" datetime NOT NULL DEFAULT (CURRENT_TIMESTAMP),
++        "updatedAt" datetime NOT NULL DEFAULT (CURRENT_TIMESTAMP)
++      )
++    `);
++
++    await queryRunner.query(`
++      INSERT INTO "discover_slider" (
++        "id",
++        "type",
++        "order",
++        "isBuiltIn",
++        "enabled",
++        "title",
++        "data",
++        "createdAt",
++        "updatedAt"
++      )
++      SELECT
++        "id",
++        "type",
++        "order",
++        "isBuiltIn",
++        "enabled",
++        "title",
++        "data",
++        "createdAt",
++        "updatedAt"
++      FROM "discover_slider_old"
++    `);
++
++    await queryRunner.query(`DROP TABLE "discover_slider_old"`);
++  }
++
++  public async down(queryRunner: QueryRunner): Promise<void> {
++    await queryRunner.query(
++      `ALTER TABLE "discover_slider" RENAME TO "discover_slider_old"`
++    );
++
++    await queryRunner.query(`
++      CREATE TABLE "discover_slider" (
++        "id" integer PRIMARY KEY AUTOINCREMENT NOT NULL,
++        "type" integer NOT NULL,
++        "order" integer NOT NULL,
++        "isBuiltIn" boolean NOT NULL DEFAULT (0),
++        "enabled" boolean NOT NULL DEFAULT (1),
++        "title" varchar,
++        "data" varchar,
++        "createdAt" datetime NOT NULL DEFAULT (CURRENT_TIMESTAMP),
++        "updatedAt" datetime NOT NULL DEFAULT (CURRENT_TIMESTAMP)
++      )
++    `);
++
++    await queryRunner.query(`
++      INSERT INTO "discover_slider" (
++        "id",
++        "type",
++        "order",
++        "isBuiltIn",
++        "enabled",
++        "title",
++        "data",
++        "createdAt",
++        "updatedAt"
++      )
++      SELECT
++        "id",
++        "type",
++        "order",
++        "isBuiltIn",
++        "enabled",
++        "title",
++        "data",
++        "createdAt",
++        "updatedAt"
++      FROM "discover_slider_old"
++    `);
++
++    await queryRunner.query(`DROP TABLE "discover_slider_old"`);
++  }
++}
+diff --git a/server/routes/discover.ts b/server/routes/discover.ts
+index b1b8f402..5f578526 100644
+--- a/server/routes/discover.ts
++++ b/server/routes/discover.ts
+@@ -4,6 +4,7 @@ import TheMovieDb, {
+   TvSortOptionsIterable,
+ } from '@server/api/themoviedb';
+ import type { TmdbKeyword } from '@server/api/themoviedb/interfaces';
++import { TMDB_LIST_ID_REGEX } from '@server/constants/discover';
+ import { MediaType } from '@server/constants/media';
+ import { getRepository } from '@server/datasource';
+ import { getAllCountryCodes } from '@server/discover/countryCodes';
+@@ -844,6 +845,97 @@ discoverRoutes.get('/trending', async (req, res, next) => {
+   }
+ });
+ 
++discoverRoutes.get<{ listId: string }>(
++  '/list/:listId',
++  async (req, res, next) => {
++    if (!TMDB_LIST_ID_REGEX.test(req.params.listId)) {
++      return next({ status: 400, message: 'Invalid TMDB list ID.' });
++    }
++
++    const rawPage = req.query.page;
++    if (
++      rawPage !== undefined &&
++      typeof rawPage !== 'string' &&
++      typeof rawPage !== 'number'
++    ) {
++      return next({ status: 400, message: 'Invalid page.' });
++    }
++
++    const page = rawPage === undefined ? 1 : Number(rawPage);
++    if (!Number.isSafeInteger(page) || page < 1) {
++      return next({ status: 400, message: 'Invalid page.' });
++    }
++
++    const tmdb = createTmdbWithRegionLanguage(req.user);
++
++    try {
++      const data = await tmdb.getList({
++        listId: Number(req.params.listId),
++        page,
++        language: req.locale,
++      });
++
++      if (!data) {
++        return next({
++          status: 404,
++          message: 'TMDB list not found or is not public.',
++        });
++      }
++
++      const results = data.items.map((item) => {
++        if (item.media_type === 'tv') {
++          return item;
++        }
++
++        if (item.media_type === 'movie' || item.media_type === undefined) {
++          return { ...item, media_type: 'movie' as const };
++        }
++
++        throw new Error(
++          `[TMDB] Unsupported list item media type: ${item.media_type}`
++        );
++      });
++
++      const media = await Media.getRelatedMedia(
++        req.user,
++        results.map((result) => ({
++          tmdbId: result.id,
++          mediaType:
++            result.media_type === 'tv' ? MediaType.TV : MediaType.MOVIE,
++        })),
++        { includeActiveRequest: true }
++      );
++
++      return res.status(200).json({
++        page: data.page,
++        totalPages: data.total_pages,
++        totalResults: data.item_count,
++        results: results.map((result) => {
++          const mediaType =
++            result.media_type === 'tv' ? MediaType.TV : MediaType.MOVIE;
++          const relatedMedia = media.find(
++            (item) => item.tmdbId === result.id && item.mediaType === mediaType
++          );
++
++          return result.media_type === 'tv'
++            ? mapTvResult(result, relatedMedia)
++            : mapMovieResult(result, relatedMedia);
++        }),
++      });
++    } catch (e) {
++      logger.debug('Something went wrong retrieving a TMDB list', {
++        label: 'API',
++        errorMessage: e.message,
++        listId: req.params.listId,
++      });
++      return next({
++        status: 500,
++        message: 'Unable to retrieve TMDB list.',
++      });
++    }
++  }
++);
++
+ discoverRoutes.get<{ keywordId: string }>(
+   '/keyword/:keywordId/movies',
+   async (req, res, next) => {
+diff --git a/server/routes/settings/discover.test.ts b/server/routes/settings/discover.test.ts
+new file mode 100644
+index 00000000..c5f57372
+--- /dev/null
++++ b/server/routes/settings/discover.test.ts
+@@ -0,0 +1,477 @@
++import assert from 'node:assert/strict';
++import { describe, it } from 'node:test';
++
++import {
++  DiscoverSliderType,
++  MAX_DISCOVER_NETWORKS,
++  MAX_DISCOVER_STUDIOS,
++} from '@server/constants/discover';
++import { ApiErrorCode } from '@server/constants/error';
++import { getRepository } from '@server/datasource';
++import DiscoverSlider from '@server/entity/DiscoverSlider';
++import { setupTestDb } from '@server/test/db';
++import type { Express } from 'express';
++import express from 'express';
++import request from 'supertest';
++import discoverSettingRoutes from './discover';
++
++function createApp() {
++  const app = express();
++  app.use(express.json());
++  app.use('/discover', discoverSettingRoutes);
++  return app;
++}
++
++const app: Express = createApp();
++
++setupTestDb();
++
++const networkList = (length: number) =>
++  Array.from({ length }, (_, index) => ({
++    id: index + 1,
++    name: `Network ${index + 1}`,
++    logoPath: '/logo.png',
++  }));
++
++async function saveNetworksSlider() {
++  return getRepository(DiscoverSlider).save(
++    new DiscoverSlider({
++      type: DiscoverSliderType.NETWORKS,
++      isBuiltIn: true,
++      enabled: true,
++      order: 0,
++    })
++  );
++}
++
++describe('POST /discover network list', () => {
++  it('returns the too many networks code for more than 50 networks', async () => {
++    const slider = await saveNetworksSlider();
++
++    const response = await request(app)
++      .post('/discover')
++      .send([
++        {
++          id: slider.id,
++          enabled: true,
++          data: JSON.stringify(networkList(MAX_DISCOVER_NETWORKS + 1)),
++        },
++      ]);
++
++    assert.equal(response.status, 400);
++    assert.equal(response.body.message, ApiErrorCode.TooManyNetworks);
++
++    const stored = await getRepository(DiscoverSlider).findOneByOrFail({
++      id: slider.id,
++    });
++    assert.equal(stored.data ?? null, null);
++  });
++
++  it('returns the invalid list code for other invalid network lists', async () => {
++    const slider = await saveNetworksSlider();
++
++    const response = await request(app)
++      .post('/discover')
++      .send([
++        {
++          id: slider.id,
++          enabled: true,
++          data: JSON.stringify([
++            { id: 1, name: 'Netflix', logoPath: 'https://evil' },
++          ]),
++        },
++      ]);
++
++    assert.equal(response.status, 400);
++    assert.equal(response.body.message, ApiErrorCode.InvalidNetworkList);
++  });
++
++  it('saves a custom list and clears it again with null', async () => {
++    const slider = await saveNetworksSlider();
++    const repository = getRepository(DiscoverSlider);
++    const list = JSON.stringify(networkList(2));
++
++    const saved = await request(app)
++      .post('/discover')
++      .send([{ id: slider.id, enabled: true, data: list }]);
++
++    assert.equal(saved.status, 200);
++    assert.equal(
++      (await repository.findOneByOrFail({ id: slider.id })).data,
++      list
++    );
++
++    const cleared = await request(app)
++      .put(`/discover/${slider.id}`)
++      .send({ data: null });
++
++    assert.equal(cleared.status, 200);
++    assert.equal(
++      (await repository.findOneByOrFail({ id: slider.id })).data ?? null,
++      null
++    );
++  });
++
++  it('keeps an empty list and an empty value as different things', async () => {
++    const slider = await saveNetworksSlider();
++    const repository = getRepository(DiscoverSlider);
++
++    const emptyList = await request(app)
++      .post('/discover')
++      .send([{ id: slider.id, enabled: true, data: '[]' }]);
++
++    assert.equal(emptyList.status, 200);
++    assert.equal(
++      (await repository.findOneByOrFail({ id: slider.id })).data,
++      '[]'
++    );
++
++    const emptyValue = await request(app)
++      .post('/discover')
++      .send([{ id: slider.id, enabled: true, data: '' }]);
++
++    assert.equal(emptyValue.status, 200);
++    assert.equal(
++      (await repository.findOneByOrFail({ id: slider.id })).data ?? null,
++      null
++    );
++  });
++
++  it('keeps the existing list when a later save is rejected', async () => {
++    const slider = await saveNetworksSlider();
++    const repository = getRepository(DiscoverSlider);
++    const list = JSON.stringify(networkList(2));
++
++    await request(app)
++      .post('/discover')
++      .send([{ id: slider.id, enabled: true, data: list }]);
++
++    const rejected = await request(app)
++      .post('/discover')
++      .send([
++        {
++          id: slider.id,
++          enabled: true,
++          data: JSON.stringify(networkList(MAX_DISCOVER_NETWORKS + 1)),
++        },
++      ]);
++
++    assert.equal(rejected.status, 400);
++    assert.equal(
++      (await repository.findOneByOrFail({ id: slider.id })).data,
++      list
++    );
++
++    const rejectedPut = await request(app)
++      .put(`/discover/${slider.id}`)
++      .send({ data: 'not-json' });
++
++    assert.equal(rejectedPut.status, 400);
++    assert.equal(rejectedPut.body.message, ApiErrorCode.InvalidNetworkList);
++    assert.equal(
++      (await repository.findOneByOrFail({ id: slider.id })).data,
++      list
++    );
++  });
++
++  it('returns the saved sliders from POST', async () => {
++    const slider = await saveNetworksSlider();
++
++    const response = await request(app)
++      .post('/discover')
++      .send([
++        {
++          id: slider.id,
++          enabled: true,
++          data: JSON.stringify([
++            { id: 1, name: ' Netflix ', logoPath: '/logo.png' },
++            { id: 1, name: 'Netflix again', logoPath: '/other.png' },
++          ]),
++        },
++      ]);
++
++    assert.equal(response.status, 200);
++    assert.equal(response.body.length, 1);
++    assert.equal(response.body[0].id, slider.id);
++    assert.equal(
++      response.body[0].data,
++      JSON.stringify([{ id: 1, name: 'Netflix', logoPath: '/logo.png' }])
++    );
++  });
++
++  it('ignores data for built-in sliders that are not Networks', async () => {
++    const repository = getRepository(DiscoverSlider);
++    const slider = await repository.save(
++      new DiscoverSlider({
++        type: DiscoverSliderType.TRENDING,
++        isBuiltIn: true,
++        enabled: true,
++        order: 0,
++      })
++    );
++
++    const posted = await request(app)
++      .post('/discover')
++      .send([
++        {
++          id: slider.id,
++          enabled: false,
++          title: 'Changed',
++          type: DiscoverSliderType.NETWORKS,
++          data: JSON.stringify(networkList(2)),
++        },
++      ]);
++
++    assert.equal(posted.status, 200);
++
++    const put = await request(app)
++      .put(`/discover/${slider.id}`)
++      .send({ data: JSON.stringify(networkList(2)) });
++
++    assert.equal(put.status, 200);
++
++    const stored = await repository.findOneByOrFail({ id: slider.id });
++    assert.equal(stored.type, DiscoverSliderType.TRENDING);
++    assert.equal(stored.enabled, false);
++    assert.equal(stored.data ?? null, null);
++    assert.equal(stored.title ?? null, null);
++  });
++
++  it('does not persist earlier sliders when a later networks payload is invalid', async () => {
++    const repository = getRepository(DiscoverSlider);
++
++    const first = await repository.save(
++      new DiscoverSlider({
++        type: DiscoverSliderType.NETWORKS,
++        isBuiltIn: true,
++        enabled: true,
++        order: 0,
++        data: JSON.stringify([
++          { id: 1, name: 'Netflix', logoPath: '/logo.png' },
++        ]),
++      })
++    );
++
++    const second = await repository.save(
++      new DiscoverSlider({
++        type: DiscoverSliderType.NETWORKS,
++        isBuiltIn: true,
++        enabled: true,
++        order: 1,
++        data: JSON.stringify([{ id: 2, name: 'HBO', logoPath: '/hbo.png' }]),
++      })
++    );
++
++    const response = await request(app)
++      .post('/discover')
++      .send([
++        {
++          id: first.id,
++          enabled: true,
++          data: JSON.stringify([
++            { id: 1, name: 'Updated Netflix', logoPath: '/logo.png' },
++          ]),
++        },
++        {
++          id: second.id,
++          enabled: true,
++          data: JSON.stringify([
++            { id: 1, name: 'Bad Network', logoPath: 'https://evil' },
++          ]),
++        },
++      ]);
++
++    assert.equal(response.status, 400);
++    assert.equal(response.body.message, ApiErrorCode.InvalidNetworkList);
++
++    const freshFirst = await repository.findOneByOrFail({ id: first.id });
++    const freshSecond = await repository.findOneByOrFail({ id: second.id });
++
++    assert.equal(
++      freshFirst.data,
++      JSON.stringify([{ id: 1, name: 'Netflix', logoPath: '/logo.png' }])
++    );
++    assert.equal(
++      freshSecond.data,
++      JSON.stringify([{ id: 2, name: 'HBO', logoPath: '/hbo.png' }])
++    );
++  });
++
++  it('saves all valid sliders in a batch together', async () => {
++    const slider1 = await saveNetworksSlider();
++    const slider2 = await saveNetworksSlider();
++
++    const response = await request(app)
++      .post('/discover')
++      .send([
++        { id: slider1.id, enabled: true, data: JSON.stringify(networkList(2)) },
++        { id: slider2.id, enabled: true, data: JSON.stringify(networkList(3)) },
++      ]);
++
++    assert.equal(response.status, 200);
++    assert.equal(response.body.length, 2);
++
++    const repository = getRepository(DiscoverSlider);
++    assert.equal(
++      (await repository.findOneByOrFail({ id: slider1.id })).data,
++      JSON.stringify(networkList(2))
++    );
++    assert.equal(
++      (await repository.findOneByOrFail({ id: slider2.id })).data,
++      JSON.stringify(networkList(3))
++    );
++  });
++});
++
++const studioList = (length: number) =>
++  Array.from({ length }, (_, index) => ({
++    id: index + 1,
++    name: `Studio ${index + 1}`,
++    logoPath: '/logo.png',
++  }));
++
++async function saveStudiosSlider() {
++  return getRepository(DiscoverSlider).save(
++    new DiscoverSlider({
++      type: DiscoverSliderType.STUDIOS,
++      isBuiltIn: true,
++      enabled: true,
++      order: 0,
++    })
++  );
++}
++
++describe('POST /discover studio list', () => {
++  it('returns the too many studios code for more than 50 studios', async () => {
++    const slider = await saveStudiosSlider();
++
++    const response = await request(app)
++      .post('/discover')
++      .send([
++        {
++          id: slider.id,
++          enabled: true,
++          data: JSON.stringify(studioList(MAX_DISCOVER_STUDIOS + 1)),
++        },
++      ]);
++
++    assert.equal(response.status, 400);
++    assert.equal(response.body.message, ApiErrorCode.TooManyStudios);
++
++    const stored = await getRepository(DiscoverSlider).findOneByOrFail({
++      id: slider.id,
++    });
++    assert.equal(stored.data ?? null, null);
++  });
++
++  it('returns the invalid studio list code for other invalid lists', async () => {
++    const slider = await saveStudiosSlider();
++
++    const post = await request(app)
++      .post('/discover')
++      .send([
++        {
++          id: slider.id,
++          enabled: true,
++          data: JSON.stringify([
++            { id: 1, name: 'Disney', logoPath: 'https://evil' },
++          ]),
++        },
++      ]);
++
++    assert.equal(post.status, 400);
++    assert.equal(post.body.message, ApiErrorCode.InvalidStudioList);
++
++    const put = await request(app)
++      .put(`/discover/${slider.id}`)
++      .send({ data: 'not-json' });
++
++    assert.equal(put.status, 400);
++    assert.equal(put.body.message, ApiErrorCode.InvalidStudioList);
++  });
++
++  it('saves a custom list and clears it again with null', async () => {
++    const slider = await saveStudiosSlider();
++    const repository = getRepository(DiscoverSlider);
++    const list = JSON.stringify(studioList(2));
++
++    const saved = await request(app)
++      .post('/discover')
++      .send([{ id: slider.id, enabled: true, data: list }]);
++
++    assert.equal(saved.status, 200);
++    assert.equal(
++      (await repository.findOneByOrFail({ id: slider.id })).data,
++      list
++    );
++
++    const cleared = await request(app)
++      .put(`/discover/${slider.id}`)
++      .send({ data: null });
++
++    assert.equal(cleared.status, 200);
++    assert.equal(
++      (await repository.findOneByOrFail({ id: slider.id })).data ?? null,
++      null
++    );
++  });
++
++  it('keeps the networks and studios lists separate', async () => {
++    const repository = getRepository(DiscoverSlider);
++    const networks = await saveNetworksSlider();
++    const studios = await saveStudiosSlider();
++
++    const response = await request(app)
++      .post('/discover')
++      .send([
++        {
++          id: networks.id,
++          enabled: true,
++          data: JSON.stringify(networkList(2)),
++        },
++        {
++          id: studios.id,
++          enabled: true,
++          data: JSON.stringify(studioList(3)),
++        },
++      ]);
++
++    assert.equal(response.status, 200);
++    assert.equal(
++      (await repository.findOneByOrFail({ id: networks.id })).data,
++      JSON.stringify(networkList(2))
++    );
++    assert.equal(
++      (await repository.findOneByOrFail({ id: studios.id })).data,
++      JSON.stringify(studioList(3))
++    );
++  });
++
++  it('does not save earlier sliders when a later studio list is invalid', async () => {
++    const repository = getRepository(DiscoverSlider);
++    const networks = await saveNetworksSlider();
++    const studios = await saveStudiosSlider();
++
++    const response = await request(app)
++      .post('/discover')
++      .send([
++        {
++          id: networks.id,
++          enabled: true,
++          data: JSON.stringify(networkList(2)),
++        },
++        {
++          id: studios.id,
++          enabled: true,
++          data: JSON.stringify(studioList(MAX_DISCOVER_STUDIOS + 1)),
++        },
++      ]);
++
++    assert.equal(response.status, 400);
++    assert.equal(response.body.message, ApiErrorCode.TooManyStudios);
++    assert.equal(
++      (await repository.findOneByOrFail({ id: networks.id })).data ?? null,
++      null
++    );
++  });
++});
+diff --git a/server/routes/settings/discover.ts b/server/routes/settings/discover.ts
+index 344ce72b..4e0c2cfa 100644
+--- a/server/routes/settings/discover.ts
++++ b/server/routes/settings/discover.ts
+@@ -1,10 +1,61 @@
++import {
++  DiscoverSliderType,
++  TMDB_LIST_ID_REGEX,
++} from '@server/constants/discover';
+ import { getRepository } from '@server/datasource';
+ import DiscoverSlider from '@server/entity/DiscoverSlider';
++import {
++  InvalidDiscoverNetworksError,
++  sanitizeDiscoverNetworks,
++} from '@server/lib/discoverNetworks';
++import {
++  InvalidDiscoverStudiosError,
++  sanitizeDiscoverStudios,
++} from '@server/lib/discoverStudios';
+ import logger from '@server/logger';
+ import { Router } from 'express';
+ 
++// The built-in sliders that show a list the admin can change. Their data is a
++// JSON list of brands that has to be validated before it is saved.
++const brandListSanitizers: Partial<
++  Record<DiscoverSliderType, (data: string | null) => string | null>
++> = {
++  [DiscoverSliderType.NETWORKS]: sanitizeDiscoverNetworks,
++  [DiscoverSliderType.STUDIOS]: sanitizeDiscoverStudios,
++};
++
++// Returns the error code when the list is rejected, otherwise null
++const applyBrandList = (
++  existingSlider: DiscoverSlider,
++  data: string | null | undefined
++): string | null => {
++  const sanitize = brandListSanitizers[existingSlider.type];
++
++  if (!sanitize || data === undefined) {
++    return null;
++  }
++
++  try {
++    existingSlider.data = sanitize(data);
++    return null;
++  } catch (e) {
++    if (
++      e instanceof InvalidDiscoverNetworksError ||
++      e instanceof InvalidDiscoverStudiosError
++    ) {
++      return e.message;
++    }
++
++    throw e;
++  }
++};
++
+ const discoverSettingRoutes = Router();
+ 
++const hasValidData = (slider: Partial<DiscoverSlider>): boolean =>
++  Number(slider.type) !== DiscoverSliderType.TMDB_LIST ||
++  (typeof slider.data === 'string' && TMDB_LIST_ID_REGEX.test(slider.data));
++
+ discoverSettingRoutes.post('/', async (req, res) => {
+   const sliderRepository = getRepository(DiscoverSlider);
+ 
+@@ -14,6 +65,12 @@ discoverSettingRoutes.post('/', async (req, res) => {
+     return res.status(400).json({ message: 'Invalid request body.' });
+   }
+ 
++  if (sliders.some((slider) => !hasValidData(slider))) {
++    return res.status(400).json({ message: 'Invalid TMDB list ID.' });
++  }
++  // Prepare all sliders and validate before saving any
++  const prepared: DiscoverSlider[] = [];
++
+   for (let x = 0; x < sliders.length; x++) {
+     const slider = sliders[x];
+     const existingSlider = await sliderRepository.findOne({
+@@ -26,14 +83,21 @@ discoverSettingRoutes.post('/', async (req, res) => {
+       existingSlider.enabled = slider.enabled;
+       existingSlider.order = x;
+ 
+-      // Only allow changes to the following when the slider is not built in
++      // Built-in sliders are fixed, except Networks and Studios, whose data is
++      // the shared list.
+       if (!existingSlider.isBuiltIn) {
+         existingSlider.title = slider.title;
+         existingSlider.data = slider.data;
+         existingSlider.type = slider.type;
++      } else {
++        const brandListError = applyBrandList(existingSlider, slider.data);
++
++        if (brandListError) {
++          return res.status(400).json({ message: brandListError });
++        }
+       }
+ 
+-      await sliderRepository.save(existingSlider);
++      prepared.push(existingSlider);
+     } else {
+       const newSlider = new DiscoverSlider({
+         isBuiltIn: false,
+@@ -43,11 +107,14 @@ discoverSettingRoutes.post('/', async (req, res) => {
+         order: x,
+         type: slider.type,
+       });
+-      await sliderRepository.save(newSlider);
++      prepared.push(newSlider);
+     }
+   }
+ 
+-  return res.json(sliders);
++  // All validation passed; now save everything together
++  const savedSliders = await sliderRepository.save(prepared);
++
++  return res.json(savedSliders);
+ });
+ 
+ discoverSettingRoutes.post('/add', async (req, res) => {
+@@ -55,6 +122,10 @@ discoverSettingRoutes.post('/add', async (req, res) => {
+ 
+   const slider = req.body as DiscoverSlider;
+ 
++  if (!hasValidData(slider)) {
++    return res.status(400).json({ message: 'Invalid TMDB list ID.' });
++  }
++
+   const newSlider = new DiscoverSlider({
+     isBuiltIn: false,
+     data: slider.data,
+@@ -82,6 +153,10 @@ discoverSettingRoutes.put('/:sliderId', async (req, res, next) => {
+ 
+   const slider = req.body as DiscoverSlider;
+ 
++  if (!hasValidData(slider)) {
++    return res.status(400).json({ message: 'Invalid TMDB list ID.' });
++  }
++
+   try {
+     const existingSlider = await sliderRepository.findOneOrFail({
+       where: {
+@@ -89,11 +164,18 @@ discoverSettingRoutes.put('/:sliderId', async (req, res, next) => {
+       },
+     });
+ 
+-    // Only allow changes to the following when the slider is not built in
++    // Built-in sliders are fixed, except Networks and Studios, whose data is
++    // the shared list.
+     if (!existingSlider.isBuiltIn) {
+       existingSlider.title = slider.title;
+       existingSlider.data = slider.data;
+       existingSlider.type = slider.type;
++    } else {
++      const brandListError = applyBrandList(existingSlider, slider.data);
++
++      if (brandListError) {
++        return res.status(400).json({ message: brandListError });
++      }
+     }
+ 
+     await sliderRepository.save(existingSlider);
+diff --git a/src/components/CompanyCard/index.tsx b/src/components/BrandCard/index.tsx
+similarity index 91%
+rename from src/components/CompanyCard/index.tsx
+rename to src/components/BrandCard/index.tsx
+index 84c11bf4..0c57b2b6 100644
+--- a/src/components/CompanyCard/index.tsx
++++ b/src/components/BrandCard/index.tsx
+@@ -2,13 +2,13 @@ import CachedImage from '@app/components/Common/CachedImage';
+ import Link from 'next/link';
+ import { useState } from 'react';
+ 
+-interface CompanyCardProps {
++interface BrandCardProps {
+   name: string;
+   image: string;
+   url: string;
+ }
+ 
+-const CompanyCard = ({ image, url, name }: CompanyCardProps) => {
++const BrandCard = ({ image, url, name }: BrandCardProps) => {
+   const [isHovered, setHovered] = useState(false);
+ 
+   return (
+@@ -50,4 +50,4 @@ const CompanyCard = ({ image, url, name }: CompanyCardProps) => {
+   );
+ };
+ 
+-export default CompanyCard;
++export default BrandCard;
+diff --git a/src/components/Discover/BrandListEditor/index.tsx b/src/components/Discover/BrandListEditor/index.tsx
+new file mode 100644
+index 00000000..a6fcf281
+--- /dev/null
++++ b/src/components/Discover/BrandListEditor/index.tsx
+@@ -0,0 +1,281 @@
++import Button from '@app/components/Common/Button';
++import {
++  isBrandLogoPath,
++  isDefaultBrandList,
++  type DiscoverBrand,
++} from '@app/components/Discover/brandLists';
++import useToasts from '@app/hooks/useToasts';
++import {
++  ChevronDownIcon,
++  ChevronUpIcon,
++  XMarkIcon,
++} from '@heroicons/react/24/solid';
++import {
++  MAX_DISCOVER_BRAND_NAME_LENGTH,
++  discoverBrandSchema,
++} from '@server/constants/discover';
++import axios from 'axios';
++import { useEffect, useRef, useState } from 'react';
++import type { MessageDescriptor } from 'react-intl';
++import { useIntl } from 'react-intl';
++
++// The labels of one list. Messages that mention a brand get its name as
++// `{name}`, and `tooMany` gets the limit as `{max}`.
++export interface BrandListEditorMessages {
++  title: MessageDescriptor;
++  idPlaceholder: MessageDescriptor;
++  add: MessageDescriptor;
++  resetToDefault: MessageDescriptor;
++  remove: MessageDescriptor;
++  moveUp: MessageDescriptor;
++  moveDown: MessageDescriptor;
++  invalidId: MessageDescriptor;
++  lookupFailed: MessageDescriptor;
++  missingLogo: MessageDescriptor;
++  duplicate: MessageDescriptor;
++  added: MessageDescriptor;
++  tooMany: MessageDescriptor;
++}
++
++interface BrandListEditorProps {
++  brands: DiscoverBrand[];
++  defaultBrands: DiscoverBrand[];
++  maxBrands: number;
++  // The API that returns a single brand, such as `/api/v1/network`
++  lookupUrl: string;
++  testId: string;
++  messages: BrandListEditorMessages;
++  onChange: (brands: DiscoverBrand[]) => void;
++}
++
++interface LookedUpBrand {
++  id: number;
++  name: string;
++  logoPath?: string;
++}
++
++const BrandListEditor = ({
++  brands,
++  defaultBrands,
++  maxBrands,
++  lookupUrl,
++  testId,
++  messages,
++  onChange,
++}: BrandListEditorProps) => {
++  const intl = useIntl();
++  const { addToast } = useToasts();
++  const [brandId, setBrandId] = useState('');
++  const [isAdding, setIsAdding] = useState(false);
++  const brandsRef = useRef(brands);
++  const isMounted = useRef(true);
++
++  useEffect(() => {
++    brandsRef.current = brands;
++  }, [brands]);
++
++  useEffect(() => {
++    isMounted.current = true;
++
++    return () => {
++      isMounted.current = false;
++    };
++  }, []);
++
++  const showError = (message: string) =>
++    addToast(message, {
++      appearance: 'error',
++      autoDismiss: true,
++    });
++
++  const canAddBrand = (list: DiscoverBrand[], id: number): boolean => {
++    const existing = list.find((brand) => brand.id === id);
++
++    if (existing) {
++      showError(
++        intl.formatMessage(messages.duplicate, { name: existing.name })
++      );
++      return false;
++    }
++
++    if (list.length >= maxBrands) {
++      showError(intl.formatMessage(messages.tooMany, { max: maxBrands }));
++      return false;
++    }
++
++    return true;
++  };
++
++  const moveBrand = (index: number, direction: -1 | 1) => {
++    const nextIndex = index + direction;
++
++    if (nextIndex < 0 || nextIndex >= brands.length) {
++      return;
++    }
++
++    const reordered = brands.slice();
++    const [moved] = reordered.splice(index, 1);
++
++    if (!moved) {
++      return;
++    }
++
++    reordered.splice(nextIndex, 0, moved);
++    onChange(reordered);
++  };
++
++  const addBrand = async () => {
++    const id = Number(brandId.trim());
++
++    if (!Number.isInteger(id) || id <= 0) {
++      showError(intl.formatMessage(messages.invalidId));
++      return;
++    }
++
++    if (!canAddBrand(brands, id)) {
++      return;
++    }
++
++    setIsAdding(true);
++
++    try {
++      const response = await axios.get<LookedUpBrand>(`${lookupUrl}/${id}`);
++      const brand = response.data;
++
++      // The editor may have closed, or the list may have changed, while the
++      // lookup was running, so check again against the latest list.
++      if (!isMounted.current) {
++        return;
++      }
++
++      const currentBrands = brandsRef.current;
++
++      if (!canAddBrand(currentBrands, brand.id)) {
++        return;
++      }
++
++      if (!brand.logoPath || !isBrandLogoPath(brand.logoPath)) {
++        showError(
++          intl.formatMessage(messages.missingLogo, { name: brand.name })
++        );
++        return;
++      }
++
++      // Use the same rules as the server so a brand that is added here can
++      // always be saved. A very long name is shortened instead of rejected.
++      const validated = discoverBrandSchema.safeParse({
++        id: brand.id,
++        name: brand.name?.trim().slice(0, MAX_DISCOVER_BRAND_NAME_LENGTH),
++        logoPath: brand.logoPath,
++      });
++
++      if (!validated.success) {
++        showError(intl.formatMessage(messages.lookupFailed));
++        return;
++      }
++
++      onChange([...currentBrands, validated.data]);
++      setBrandId('');
++      addToast(
++        intl.formatMessage(messages.added, { name: validated.data.name }),
++        {
++          appearance: 'success',
++          autoDismiss: true,
++        }
++      );
++    } catch {
++      if (isMounted.current) {
++        showError(intl.formatMessage(messages.lookupFailed));
++      }
++    } finally {
++      if (isMounted.current) {
++        setIsAdding(false);
++      }
++    }
++  };
++
++  return (
++    <div className="mb-6 mt-6" data-testid={testId}>
++      <div className="mb-3 flex items-center justify-between gap-3">
++        <span className="text-sm font-semibold text-gray-300">
++          {intl.formatMessage(messages.title)}
++        </span>
++        <Button
++          buttonType="default"
++          buttonSize="sm"
++          type="button"
++          disabled={isDefaultBrandList(brands, defaultBrands)}
++          onClick={() => onChange(defaultBrands)}
++        >
++          {intl.formatMessage(messages.resetToDefault)}
++        </Button>
++      </div>
++      <ul className="mb-4 max-h-80 space-y-2 overflow-y-auto">
++        {brands.map((brand, index) => (
++          <li
++            key={brand.id}
++            className="flex items-center gap-2 rounded-md bg-gray-900 px-3 py-2 text-sm text-gray-200"
++          >
++            <span className="min-w-0 flex-1 truncate">{brand.name}</span>
++            <button
++              type="button"
++              className="text-gray-400 hover:text-white disabled:text-gray-700"
++              aria-label={intl.formatMessage(messages.moveUp, {
++                name: brand.name,
++              })}
++              disabled={index === 0}
++              onClick={() => moveBrand(index, -1)}
++            >
++              <ChevronUpIcon className="h-5 w-5" />
++            </button>
++            <button
++              type="button"
++              className="text-gray-400 hover:text-white disabled:text-gray-700"
++              aria-label={intl.formatMessage(messages.moveDown, {
++                name: brand.name,
++              })}
++              disabled={index === brands.length - 1}
++              onClick={() => moveBrand(index, 1)}
++            >
++              <ChevronDownIcon className="h-5 w-5" />
++            </button>
++            <button
++              type="button"
++              className="text-gray-400 hover:text-white"
++              aria-label={intl.formatMessage(messages.remove, {
++                name: brand.name,
++              })}
++              onClick={() =>
++                onChange(brands.filter((item) => item.id !== brand.id))
++              }
++            >
++              <XMarkIcon className="h-5 w-5" />
++            </button>
++          </li>
++        ))}
++      </ul>
++      <form
++        className="form-input-field max-w-md"
++        onSubmit={(event) => {
++          event.preventDefault();
++          void addBrand();
++        }}
++      >
++        <input
++          type="text"
++          inputMode="numeric"
++          className="rounded-l-only"
++          placeholder={intl.formatMessage(messages.idPlaceholder)}
++          aria-label={intl.formatMessage(messages.idPlaceholder)}
++          value={brandId}
++          onChange={(event) => setBrandId(event.target.value)}
++        />
++        <button className="input-action" type="submit" disabled={isAdding}>
++          <span>{intl.formatMessage(messages.add)}</span>
++        </button>
++      </form>
++    </div>
++  );
++};
++
++export default BrandListEditor;
+diff --git a/src/components/Discover/CreateSlider/index.tsx b/src/components/Discover/CreateSlider/index.tsx
+index db803518..27008352 100644
+--- a/src/components/Discover/CreateSlider/index.tsx
++++ b/src/components/Discover/CreateSlider/index.tsx
+@@ -11,7 +11,10 @@ import type {
+   TmdbGenre,
+   TmdbKeywordSearchResponse,
+ } from '@server/api/themoviedb/interfaces';
+-import { DiscoverSliderType } from '@server/constants/discover';
++import {
++  DiscoverSliderType,
++  TMDB_LIST_ID_REGEX,
++} from '@server/constants/discover';
+ import type DiscoverSlider from '@server/entity/DiscoverSlider';
+ import type { GenreSliderItem } from '@server/interfaces/api/discoverInterfaces';
+ import type { Keyword, ProductionCompany } from '@server/models/common';
+@@ -31,12 +34,15 @@ const messages = defineMessages('components.Discover.CreateSlider', {
+   providetmdbsearch: 'Provide a search query',
+   providetmdbstudio: 'Provide TMDB Studio ID',
+   providetmdbnetwork: 'Provide TMDB Network ID',
++  providetmdblistid: 'Provide a TMDB List ID',
+   addsuccess: 'Created new slider and saved discover customization settings.',
+   addfail: 'Failed to create new slider.',
+   editsuccess: 'Edited slider and saved discover customization settings.',
+   editfail: 'Failed to edit slider.',
+   needresults: 'You need to have at least 1 result.',
+   validationDatarequired: 'You must provide a data value.',
++  validationTmdbListId:
++    'The TMDB List ID must be a positive number with at most 12 digits.',
+   validationTitlerequired: 'You must provide a title.',
+   addcustomslider: 'Create Custom Slider',
+   searchKeywords: 'Search keywords…',
+@@ -158,9 +164,17 @@ const CreateSlider = ({ onCreate, slider }: CreateSliderProps) => {
+     title: Yup.string().required(
+       intl.formatMessage(messages.validationTitlerequired)
+     ),
+-    data: Yup.string().required(
+-      intl.formatMessage(messages.validationDatarequired)
+-    ),
++    data: Yup.string()
++      .required(intl.formatMessage(messages.validationDatarequired))
++      .when('sliderType', {
++        is: (sliderType: unknown) =>
++          Number(sliderType) === DiscoverSliderType.TMDB_LIST,
++        then: (schema) =>
++          schema.matches(
++            TMDB_LIST_ID_REGEX,
++            intl.formatMessage(messages.validationTmdbListId)
++          ),
++      }),
+   });
+ 
+   const updateResultCount = useCallback(
+@@ -295,6 +309,13 @@ const CreateSlider = ({ onCreate, slider }: CreateSliderProps) => {
+       params: 'watchRegion=$regionValue&watchProviders=$providersValue',
+       titlePlaceholderText: intl.formatMessage(messages.slidernameplaceholder),
+     },
++    {
++      type: DiscoverSliderType.TMDB_LIST,
++      title: intl.formatMessage(sliderTitles.tmdblist),
++      dataUrl: '/api/v1/discover/list/$value',
++      titlePlaceholderText: intl.formatMessage(messages.slidernameplaceholder),
++      dataPlaceholderText: intl.formatMessage(messages.providetmdblistid),
++    },
+   ];
+ 
+   return (
+@@ -470,6 +491,18 @@ const CreateSlider = ({ onCreate, slider }: CreateSliderProps) => {
+               />
+             );
+             break;
++          case DiscoverSliderType.TMDB_LIST:
++            dataInput = (
++              <Field
++                type="text"
++                inputMode="numeric"
++                pattern="[0-9]*"
++                name="data"
++                id="data"
++                placeholder={activeOption.dataPlaceholderText}
++              />
++            );
++            break;
+           default:
+             dataInput = (
+               <Field
+@@ -532,38 +565,42 @@ const CreateSlider = ({ onCreate, slider }: CreateSliderProps) => {
+               )}
+             </div>
+ 
+-            {activeOption && values.title && values.data && (
+-              <div className="relative py-4">
+-                <MediaSlider
+-                  sliderKey={`preview-${values.title}`}
+-                  title={values.title}
+-                  url={activeOption?.dataUrl.replace(
+-                    '$value',
+-                    encodeURIExtraParams(values.data)
+-                  )}
+-                  extraParams={
+-                    activeOption.type ===
+-                      DiscoverSliderType.TMDB_MOVIE_STREAMING_SERVICES ||
+-                    activeOption.type ===
+-                      DiscoverSliderType.TMDB_TV_STREAMING_SERVICES
+-                      ? activeOption.params
+-                          ?.replace(
+-                            '$regionValue',
+-                            encodeURIExtraParams(values?.data.split(',')[0])
+-                          )
+-                          .replace(
+-                            '$providersValue',
+-                            encodeURIExtraParams(values?.data.split(',')[1])
++            {activeOption &&
++              values.title &&
++              values.data &&
++              (activeOption.type !== DiscoverSliderType.TMDB_LIST ||
++                TMDB_LIST_ID_REGEX.test(values.data)) && (
++                <div className="relative py-4">
++                  <MediaSlider
++                    sliderKey={`preview-${values.title}`}
++                    title={values.title}
++                    url={activeOption?.dataUrl.replace(
++                      '$value',
++                      encodeURIExtraParams(values.data)
++                    )}
++                    extraParams={
++                      activeOption.type ===
++                        DiscoverSliderType.TMDB_MOVIE_STREAMING_SERVICES ||
++                      activeOption.type ===
++                        DiscoverSliderType.TMDB_TV_STREAMING_SERVICES
++                        ? activeOption.params
++                            ?.replace(
++                              '$regionValue',
++                              encodeURIExtraParams(values?.data.split(',')[0])
++                            )
++                            .replace(
++                              '$providersValue',
++                              encodeURIExtraParams(values?.data.split(',')[1])
++                            )
++                        : activeOption.params?.replace(
++                            '$value',
++                            encodeURIExtraParams(values.data)
+                           )
+-                      : activeOption.params?.replace(
+-                          '$value',
+-                          encodeURIExtraParams(values.data)
+-                        )
+-                  }
+-                  onNewTitles={updateResultCount}
+-                />
+-              </div>
+-            )}
++                    }
++                    onNewTitles={updateResultCount}
++                  />
++                </div>
++              )}
+           </Form>
+         );
+       }}
+diff --git a/src/components/Discover/DiscoverSliderEdit/index.tsx b/src/components/Discover/DiscoverSliderEdit/index.tsx
+index c24a0591..1e2f0913 100644
+--- a/src/components/Discover/DiscoverSliderEdit/index.tsx
++++ b/src/components/Discover/DiscoverSliderEdit/index.tsx
+@@ -125,6 +125,13 @@ const DiscoverSliderEdit = ({
+     },
+   });
+ 
++  // The Networks and Studios sliders keep a list in their data, which is
++  // edited inside the slider instead of being shown as a tag
++  const hasTagData =
++    !!slider.data &&
++    slider.type !== DiscoverSliderType.NETWORKS &&
++    slider.type !== DiscoverSliderType.STUDIOS;
++
+   const getSliderTitle = (slider: Partial<DiscoverSlider>): string => {
+     switch (slider.type) {
+       case DiscoverSliderType.RECENTLY_ADDED:
+@@ -169,6 +176,8 @@ const DiscoverSliderEdit = ({
+         return intl.formatMessage(sliderTitles.tmdbmoviestreamingservices);
+       case DiscoverSliderType.TMDB_TV_STREAMING_SERVICES:
+         return intl.formatMessage(sliderTitles.tmdbtvstreamingservices);
++      case DiscoverSliderType.TMDB_LIST:
++        return intl.formatMessage(sliderTitles.tmdblist);
+       default:
+         return 'Unknown Slider';
+     }
+@@ -197,7 +206,7 @@ const DiscoverSliderEdit = ({
+       )}
+       <div className="flex w-full flex-col rounded-t-lg border-l border-r border-t border-gray-800 bg-gray-900 p-4 text-gray-400 md:flex-row md:items-center md:space-x-2">
+         <div
+-          className={`${slider.data ? 'mb-4' : 'mb-0'} flex space-x-2 md:mb-0`}
++          className={`${hasTagData ? 'mb-4' : 'mb-0'} flex space-x-2 md:mb-0`}
+         >
+           <Bars3Icon className="h-6 w-6" />
+           <div className="w-7/12 truncate md:w-full">
+@@ -206,7 +215,7 @@ const DiscoverSliderEdit = ({
+         </div>
+         <div
+           className={`pointer-events-none ${
+-            slider.data ? 'mb-4' : ''
++            hasTagData ? 'mb-4' : ''
+           } flex-1 md:mb-0`}
+         >
+           {(slider.type === DiscoverSliderType.TMDB_MOVIE_KEYWORD ||
+diff --git a/src/components/Discover/DiscoverTmdbList/index.tsx b/src/components/Discover/DiscoverTmdbList/index.tsx
+new file mode 100644
+index 00000000..6ac2b1d8
+--- /dev/null
++++ b/src/components/Discover/DiscoverTmdbList/index.tsx
+@@ -0,0 +1,51 @@
++import Header from '@app/components/Common/Header';
++import ListView from '@app/components/Common/ListView';
++import PageTitle from '@app/components/Common/PageTitle';
++import { sliderTitles } from '@app/components/Discover/constants';
++import useDiscover from '@app/hooks/useDiscover';
++import ErrorPage from '@app/pages/_error';
++import type { MovieResult, TvResult } from '@server/models/Search';
++import { useRouter } from 'next/router';
++import { useIntl } from 'react-intl';
++
++const DiscoverTmdbList = () => {
++  const router = useRouter();
++  const intl = useIntl();
++  const {
++    isLoadingInitialData,
++    isEmpty,
++    isLoadingMore,
++    isReachingEnd,
++    titles,
++    fetchMore,
++    error,
++  } = useDiscover<MovieResult | TvResult>(
++    `/api/v1/discover/list/${router.query.listId}`
++  );
++
++  if (error) {
++    return <ErrorPage statusCode={500} />;
++  }
++
++  const title = intl.formatMessage(sliderTitles.tmdblist);
++
++  return (
++    <>
++      <PageTitle title={title} />
++      <div className="mb-5 mt-1">
++        <Header>{title}</Header>
++      </div>
++      <ListView
++        items={titles}
++        isEmpty={isEmpty}
++        isLoading={
++          isLoadingInitialData || (isLoadingMore && (titles?.length ?? 0) > 0)
++        }
++        isReachingEnd={isReachingEnd}
++        onScrollBottom={fetchMore}
++      />
++    </>
++  );
++};
++
++export default DiscoverTmdbList;
+diff --git a/src/components/Discover/NetworkSlider/Editor.tsx b/src/components/Discover/NetworkSlider/Editor.tsx
+new file mode 100644
+index 00000000..60f7c2f8
+--- /dev/null
++++ b/src/components/Discover/NetworkSlider/Editor.tsx
+@@ -0,0 +1,59 @@
++import BrandListEditor from '@app/components/Discover/BrandListEditor';
++import {
++  defaultDiscoverNetworks,
++  type DiscoverNetwork,
++} from '@app/components/Discover/networks';
++import defineMessages from '@app/utils/defineMessages';
++import { MAX_DISCOVER_NETWORKS } from '@server/constants/discover';
++
++const messages = defineMessages('components.Discover.NetworkSlider.Editor', {
++  editNetworks: 'Displayed networks',
++  networkIdPlaceholder: 'TMDB Network ID',
++  addNetwork: 'Add',
++  resetToDefaultNetworks: 'Reset to Default Networks',
++  removeNetwork: 'Remove {name}',
++  moveUp: 'Move {name} up',
++  moveDown: 'Move {name} down',
++  invalidNetworkId: 'Enter a TMDB Network ID.',
++  networkLookupFailed: 'Could not find that network.',
++  networkMissingLogo: '{name} has no logo, so it cannot be added.',
++  duplicateNetwork: '{name} is already in the list.',
++  networkAdded: '{name} has been added to the list.',
++  tooManyNetworks: 'A network list can contain at most {max} networks.',
++});
++
++interface NetworkSliderEditorProps {
++  networks: DiscoverNetwork[];
++  onChange: (networks: DiscoverNetwork[]) => void;
++}
++
++const NetworkSliderEditor = ({
++  networks,
++  onChange,
++}: NetworkSliderEditorProps) => (
++  <BrandListEditor
++    brands={networks}
++    defaultBrands={defaultDiscoverNetworks}
++    maxBrands={MAX_DISCOVER_NETWORKS}
++    lookupUrl="/api/v1/network"
++    testId="discover-network-editor"
++    onChange={onChange}
++    messages={{
++      title: messages.editNetworks,
++      idPlaceholder: messages.networkIdPlaceholder,
++      add: messages.addNetwork,
++      resetToDefault: messages.resetToDefaultNetworks,
++      remove: messages.removeNetwork,
++      moveUp: messages.moveUp,
++      moveDown: messages.moveDown,
++      invalidId: messages.invalidNetworkId,
++      lookupFailed: messages.networkLookupFailed,
++      missingLogo: messages.networkMissingLogo,
++      duplicate: messages.duplicateNetwork,
++      added: messages.networkAdded,
++      tooMany: messages.tooManyNetworks,
++    }}
++  />
++);
++
++export default NetworkSliderEditor;
+diff --git a/src/components/Discover/NetworkSlider/index.tsx b/src/components/Discover/NetworkSlider/index.tsx
+index f19cce2c..b748cf07 100644
+--- a/src/components/Discover/NetworkSlider/index.tsx
++++ b/src/components/Discover/NetworkSlider/index.tsx
+@@ -1,158 +1,43 @@
+-import CompanyCard from '@app/components/CompanyCard';
++import BrandCard from '@app/components/BrandCard';
++import NetworkSliderEditor from '@app/components/Discover/NetworkSlider/Editor';
++import { brandLogoUrl } from '@app/components/Discover/brandLists';
++import {
++  parseDiscoverNetworks,
++  serializeDiscoverNetworks,
++} from '@app/components/Discover/networks';
+ import Slider from '@app/components/Slider';
+ import defineMessages from '@app/utils/defineMessages';
+ import { useIntl } from 'react-intl';
+ 
+ const messages = defineMessages('components.Discover.NetworkSlider', {
+   networks: 'Networks',
++  emptyNetworks: 'No networks selected.',
+ });
+ 
+-interface Network {
+-  name: string;
+-  image: string;
+-  url: string;
++interface NetworkSliderProps {
++  data?: string | null;
++  isEditing?: boolean;
++  onChange?: (data: string | null) => void;
+ }
+ 
+-const networks: Network[] = [
+-  {
+-    name: 'Netflix',
+-    image:
+-      'https://image.tmdb.org/t/p/w780_filter(duotone,ffffff,bababa)/wwemzKWzjKYJFfCeiB57q3r4Bcm.png',
+-    url: '/discover/tv/network/213',
+-  },
+-  {
+-    name: 'Disney+',
+-    image:
+-      'https://image.tmdb.org/t/p/w780_filter(duotone,ffffff,bababa)/gJ8VX6JSu3ciXHuC2dDGAo2lvwM.png',
+-    url: '/discover/tv/network/2739',
+-  },
+-  {
+-    name: 'Prime Video',
+-    image:
+-      'https://image.tmdb.org/t/p/w780_filter(duotone,ffffff,bababa)/ifhbNuuVnlwYy5oXA5VIb2YR8AZ.png',
+-    url: '/discover/tv/network/1024',
+-  },
+-  {
+-    name: 'Apple TV+',
+-    image:
+-      'https://image.tmdb.org/t/p/w780_filter(duotone,ffffff,bababa)/4KAy34EHvRM25Ih8wb82AuGU7zJ.png',
+-    url: '/discover/tv/network/2552',
+-  },
+-  {
+-    name: 'Hulu',
+-    image:
+-      'https://image.tmdb.org/t/p/w780_filter(duotone,ffffff,bababa)/pqUTCleNUiTLAVlelGxUgWn1ELh.png',
+-    url: '/discover/tv/network/453',
+-  },
+-  {
+-    name: 'HBO',
+-    image:
+-      'https://image.tmdb.org/t/p/w780_filter(duotone,ffffff,bababa)/tuomPhY2UtuPTqqFnKMVHvSb724.png',
+-    url: '/discover/tv/network/49',
+-  },
+-  {
+-    name: 'Discovery+',
+-    image:
+-      'https://image.tmdb.org/t/p/w780_filter(duotone,ffffff,bababa)/1D1bS3Dyw4ScYnFWTlBOvJXC3nb.png',
+-    url: '/discover/tv/network/4353',
+-  },
+-  {
+-    name: 'ABC',
+-    image:
+-      'https://image.tmdb.org/t/p/w780_filter(duotone,ffffff,bababa)/ndAvF4JLsliGreX87jAc9GdjmJY.png',
+-    url: '/discover/tv/network/2',
+-  },
+-  {
+-    name: 'FOX',
+-    image:
+-      'https://image.tmdb.org/t/p/w780_filter(duotone,ffffff,bababa)/1DSpHrWyOORkL9N2QHX7Adt31mQ.png',
+-    url: '/discover/tv/network/19',
+-  },
+-  {
+-    name: 'Cinemax',
+-    image:
+-      'https://image.tmdb.org/t/p/w780_filter(duotone,ffffff,bababa)/6mSHSquNpfLgDdv6VnOOvC5Uz2h.png',
+-    url: '/discover/tv/network/359',
+-  },
+-  {
+-    name: 'AMC',
+-    image:
+-      'https://image.tmdb.org/t/p/w780_filter(duotone,ffffff,bababa)/pmvRmATOCaDykE6JrVoeYxlFHw3.png',
+-    url: '/discover/tv/network/174',
+-  },
+-  {
+-    name: 'Showtime',
+-    image:
+-      'https://image.tmdb.org/t/p/w780_filter(duotone,ffffff,bababa)/Allse9kbjiP6ExaQrnSpIhkurEi.png',
+-    url: '/discover/tv/network/67',
+-  },
+-  {
+-    name: 'Starz',
+-    image:
+-      'https://image.tmdb.org/t/p/w780_filter(duotone,ffffff,bababa)/8GJjw3HHsAJYwIWKIPBPfqMxlEa.png',
+-    url: '/discover/tv/network/318',
+-  },
+-  {
+-    name: 'The CW',
+-    image:
+-      'https://image.tmdb.org/t/p/w780_filter(duotone,ffffff,bababa)/ge9hzeaU7nMtQ4PjkFlc68dGAJ9.png',
+-    url: '/discover/tv/network/71',
+-  },
+-  {
+-    name: 'NBC',
+-    image:
+-      'https://image.tmdb.org/t/p/w780_filter(duotone,ffffff,bababa)/o3OedEP0f9mfZr33jz2BfXOUK5.png',
+-    url: '/discover/tv/network/6',
+-  },
+-  {
+-    name: 'CBS',
+-    image:
+-      'https://image.tmdb.org/t/p/w780_filter(duotone,ffffff,bababa)/nm8d7P7MJNiBLdgIzUK0gkuEA4r.png',
+-    url: '/discover/tv/network/16',
+-  },
+-  {
+-    name: 'Paramount+',
+-    image:
+-      'https://image.tmdb.org/t/p/w780_filter(duotone,ffffff,bababa)/fi83B1oztoS47xxcemFdPMhIzK.png',
+-    url: '/discover/tv/network/4330',
+-  },
+-  {
+-    name: 'BBC One',
+-    image:
+-      'https://image.tmdb.org/t/p/w780_filter(duotone,ffffff,bababa)/mVn7xESaTNmjBUyUtGNvDQd3CT1.png',
+-    url: '/discover/tv/network/4',
+-  },
+-  {
+-    name: 'Cartoon Network',
+-    image:
+-      'https://image.tmdb.org/t/p/w780_filter(duotone,ffffff,bababa)/c5OC6oVCg6QP4eqzW6XIq17CQjI.png',
+-    url: '/discover/tv/network/56',
+-  },
+-  {
+-    name: 'Adult Swim',
+-    image:
+-      'https://image.tmdb.org/t/p/w780_filter(duotone,ffffff,bababa)/9AKyspxVzywuaMuZ1Bvilu8sXly.png',
+-    url: '/discover/tv/network/80',
+-  },
+-  {
+-    name: 'Nickelodeon',
+-    image:
+-      'https://image.tmdb.org/t/p/w780_filter(duotone,ffffff,bababa)/ikZXxg6GnwpzqiZbRPhJGaZapqB.png',
+-    url: '/discover/tv/network/13',
+-  },
+-  {
+-    name: 'Peacock',
+-    image:
+-      'https://image.tmdb.org/t/p/w780_filter(duotone,ffffff,bababa)/gIAcGTjKKr0KOHL5s4O36roJ8p7.png',
+-    url: '/discover/tv/network/3353',
+-  },
+-];
+-
+-const NetworkSlider = () => {
++const NetworkSlider = ({
++  data,
++  isEditing = false,
++  onChange,
++}: NetworkSliderProps) => {
+   const intl = useIntl();
++  const networks = parseDiscoverNetworks(data);
+ 
+   return (
+     <>
++      {isEditing && onChange && (
++        <NetworkSliderEditor
++          networks={networks}
++          onChange={(nextNetworks) =>
++            onChange(serializeDiscoverNetworks(nextNetworks))
++          }
++        />
++      )}
+       <div className="slider-header">
+         <div className="slider-title">
+           <span>{intl.formatMessage(messages.networks)}</span>
+@@ -161,16 +46,16 @@ const NetworkSlider = () => {
+       <Slider
+         sliderKey="networks"
+         isLoading={false}
+-        isEmpty={false}
+-        items={networks.map((network, index) => (
+-          <CompanyCard
+-            key={`network-${index}`}
++        isEmpty={networks.length === 0}
++        items={networks.map((network) => (
++          <BrandCard
++            key={`network-${network.id}`}
+             name={network.name}
+-            image={network.image}
+-            url={network.url}
++            image={brandLogoUrl(network.logoPath)}
++            url={`/discover/tv/network/${network.id}`}
+           />
+         ))}
+-        emptyMessage=""
++        emptyMessage={intl.formatMessage(messages.emptyNetworks)}
+       />
+     </>
+   );
+diff --git a/src/components/Discover/StudioSlider/Editor.tsx b/src/components/Discover/StudioSlider/Editor.tsx
+new file mode 100644
+index 00000000..908e5a98
+--- /dev/null
++++ b/src/components/Discover/StudioSlider/Editor.tsx
+@@ -0,0 +1,56 @@
++import BrandListEditor from '@app/components/Discover/BrandListEditor';
++import {
++  defaultDiscoverStudios,
++  type DiscoverStudio,
++} from '@app/components/Discover/studios';
++import defineMessages from '@app/utils/defineMessages';
++import { MAX_DISCOVER_STUDIOS } from '@server/constants/discover';
++
++const messages = defineMessages('components.Discover.StudioSlider.Editor', {
++  editStudios: 'Displayed studios',
++  studioIdPlaceholder: 'TMDB Studio ID',
++  addStudio: 'Add',
++  resetToDefaultStudios: 'Reset to Default Studios',
++  removeStudio: 'Remove {name}',
++  moveUp: 'Move {name} up',
++  moveDown: 'Move {name} down',
++  invalidStudioId: 'Enter a TMDB Studio ID.',
++  studioLookupFailed: 'Could not find that studio.',
++  studioMissingLogo: '{name} has no logo, so it cannot be added.',
++  duplicateStudio: '{name} is already in the list.',
++  studioAdded: '{name} has been added to the list.',
++  tooManyStudios: 'A studio list can contain at most {max} studios.',
++});
++
++interface StudioSliderEditorProps {
++  studios: DiscoverStudio[];
++  onChange: (studios: DiscoverStudio[]) => void;
++}
++
++const StudioSliderEditor = ({ studios, onChange }: StudioSliderEditorProps) => (
++  <BrandListEditor
++    brands={studios}
++    defaultBrands={defaultDiscoverStudios}
++    maxBrands={MAX_DISCOVER_STUDIOS}
++    lookupUrl="/api/v1/studio"
++    testId="discover-studio-editor"
++    onChange={onChange}
++    messages={{
++      title: messages.editStudios,
++      idPlaceholder: messages.studioIdPlaceholder,
++      add: messages.addStudio,
++      resetToDefault: messages.resetToDefaultStudios,
++      remove: messages.removeStudio,
++      moveUp: messages.moveUp,
++      moveDown: messages.moveDown,
++      invalidId: messages.invalidStudioId,
++      lookupFailed: messages.studioLookupFailed,
++      missingLogo: messages.studioMissingLogo,
++      duplicate: messages.duplicateStudio,
++      added: messages.studioAdded,
++      tooMany: messages.tooManyStudios,
++    }}
++  />
++);
++
++export default StudioSliderEditor;
+diff --git a/src/components/Discover/StudioSlider/index.tsx b/src/components/Discover/StudioSlider/index.tsx
+index 6b23f4bd..fd8c1212 100644
+--- a/src/components/Discover/StudioSlider/index.tsx
++++ b/src/components/Discover/StudioSlider/index.tsx
+@@ -1,92 +1,43 @@
+-import CompanyCard from '@app/components/CompanyCard';
++import BrandCard from '@app/components/BrandCard';
++import StudioSliderEditor from '@app/components/Discover/StudioSlider/Editor';
++import { brandLogoUrl } from '@app/components/Discover/brandLists';
++import {
++  parseDiscoverStudios,
++  serializeDiscoverStudios,
++} from '@app/components/Discover/studios';
+ import Slider from '@app/components/Slider';
+ import defineMessages from '@app/utils/defineMessages';
+ import { useIntl } from 'react-intl';
+ 
+ const messages = defineMessages('components.Discover.StudioSlider', {
+   studios: 'Studios',
++  emptyStudios: 'No studios selected.',
+ });
+ 
+-interface Studio {
+-  name: string;
+-  image: string;
+-  url: string;
++interface StudioSliderProps {
++  data?: string | null;
++  isEditing?: boolean;
++  onChange?: (data: string | null) => void;
+ }
+ 
+-const studios: Studio[] = [
+-  {
+-    name: 'Disney',
+-    image:
+-      'https://image.tmdb.org/t/p/w780_filter(duotone,ffffff,bababa)/wdrCwmRnLFJhEoH8GSfymY85KHT.png',
+-    url: '/discover/movies/studio/2',
+-  },
+-  {
+-    name: '20th Century Studios',
+-    image:
+-      'https://image.tmdb.org/t/p/w780_filter(duotone,ffffff,bababa)/h0rjX5vjW5r8yEnUBStFarjcLT4.png',
+-    url: '/discover/movies/studio/127928',
+-  },
+-  {
+-    name: 'Sony Pictures',
+-    image:
+-      'https://image.tmdb.org/t/p/w780_filter(duotone,ffffff,bababa)/GagSvqWlyPdkFHMfQ3pNq6ix9P.png',
+-    url: '/discover/movies/studio/34',
+-  },
+-  {
+-    name: 'Warner Bros. Pictures',
+-    image:
+-      'https://image.tmdb.org/t/p/w780_filter(duotone,ffffff,bababa)/ky0xOc5OrhzkZ1N6KyUxacfQsCk.png',
+-    url: '/discover/movies/studio/174',
+-  },
+-  {
+-    name: 'Universal',
+-    image:
+-      'https://image.tmdb.org/t/p/w780_filter(duotone,ffffff,bababa)/8lvHyhjr8oUKOOy2dKXoALWKdp0.png',
+-    url: '/discover/movies/studio/33',
+-  },
+-  {
+-    name: 'Paramount',
+-    image:
+-      'https://image.tmdb.org/t/p/w780_filter(duotone,ffffff,bababa)/fycMZt242LVjagMByZOLUGbCvv3.png',
+-    url: '/discover/movies/studio/4',
+-  },
+-  {
+-    name: 'Pixar',
+-    image:
+-      'https://image.tmdb.org/t/p/w780_filter(duotone,ffffff,bababa)/1TjvGVDMYsj6JBxOAkUHpPEwLf7.png',
+-    url: '/discover/movies/studio/3',
+-  },
+-  {
+-    name: 'Dreamworks',
+-    image:
+-      'https://image.tmdb.org/t/p/w780_filter(duotone,ffffff,bababa)/kP7t6RwGz2AvvTkvnI1uteEwHet.png',
+-    url: '/discover/movies/studio/521',
+-  },
+-  {
+-    name: 'Marvel Studios',
+-    image:
+-      'https://image.tmdb.org/t/p/w780_filter(duotone,ffffff,bababa)/hUzeosd33nzE5MCNsZxCGEKTXaQ.png',
+-    url: '/discover/movies/studio/420',
+-  },
+-  {
+-    name: 'DC',
+-    image:
+-      'https://image.tmdb.org/t/p/w780_filter(duotone,ffffff,bababa)/2Tc1P3Ac8M479naPp1kYT3izLS5.png',
+-    url: '/discover/movies/studio/9993',
+-  },
+-  {
+-    name: 'A24',
+-    image:
+-      'https://image.tmdb.org/t/p/w780_filter(duotone,ffffff,bababa)/1ZXsGaFPgrgS6ZZGS37AqD5uU12.png',
+-    url: '/discover/movies/studio/41077',
+-  },
+-];
+-
+-const StudioSlider = () => {
++const StudioSlider = ({
++  data,
++  isEditing = false,
++  onChange,
++}: StudioSliderProps) => {
+   const intl = useIntl();
++  const studios = parseDiscoverStudios(data);
+ 
+   return (
+     <>
++      {isEditing && onChange && (
++        <StudioSliderEditor
++          studios={studios}
++          onChange={(nextStudios) =>
++            onChange(serializeDiscoverStudios(nextStudios))
++          }
++        />
++      )}
+       <div className="slider-header">
+         <div className="slider-title">
+           <span>{intl.formatMessage(messages.studios)}</span>
+@@ -95,16 +46,16 @@ const StudioSlider = () => {
+       <Slider
+         sliderKey="studios"
+         isLoading={false}
+-        isEmpty={false}
+-        items={studios.map((studio, index) => (
+-          <CompanyCard
+-            key={`studio-${index}`}
++        isEmpty={studios.length === 0}
++        items={studios.map((studio) => (
++          <BrandCard
++            key={`studio-${studio.id}`}
+             name={studio.name}
+-            image={studio.image}
+-            url={studio.url}
++            image={brandLogoUrl(studio.logoPath)}
++            url={`/discover/movies/studio/${studio.id}`}
+           />
+         ))}
+-        emptyMessage=""
++        emptyMessage={intl.formatMessage(messages.emptyStudios)}
+       />
+     </>
+   );
+diff --git a/src/components/Discover/brandLists.ts b/src/components/Discover/brandLists.ts
+new file mode 100644
+index 00000000..4140000e
+--- /dev/null
++++ b/src/components/Discover/brandLists.ts
+@@ -0,0 +1,60 @@
++import {
++  DISCOVER_BRAND_LOGO_PATH,
++  discoverBrandsSchema,
++} from '@server/constants/discover';
++
++// The Networks and Studios sliders both show a list of brands (TMDB networks
++// or production companies).
++export interface DiscoverBrand {
++  id: number;
++  name: string;
++  logoPath: string;
++}
++
++export const isBrandLogoPath = (logoPath: string): boolean =>
++  DISCOVER_BRAND_LOGO_PATH.test(logoPath);
++
++export const brandLogoUrl = (logoPath: string): string =>
++  `https://image.tmdb.org/t/p/w780_filter(duotone,ffffff,bababa)${logoPath}`;
++
++export const parseBrandList = (
++  data: string | null | undefined,
++  defaults: DiscoverBrand[]
++): DiscoverBrand[] => {
++  if (!data) {
++    return defaults;
++  }
++
++  try {
++    // The same schema the server uses, so names are trimmed and duplicate ids
++    // are dropped here too
++    const result = discoverBrandsSchema.safeParse(JSON.parse(data));
++
++    return result.success ? result.data : defaults;
++  } catch {
++    return defaults;
++  }
++};
++
++export const isDefaultBrandList = (
++  brands: DiscoverBrand[],
++  defaults: DiscoverBrand[]
++): boolean =>
++  brands.length === defaults.length &&
++  brands.every((brand, index) => {
++    const fallback = defaults[index];
++
++    return (
++      brand.id === fallback.id &&
++      brand.name === fallback.name &&
++      brand.logoPath === fallback.logoPath
++    );
++  });
++
++// The default list is stored as null, so changes to the defaults in a later
++// version reach everyone who never customized the list.
++export const serializeBrandList = (
++  brands: DiscoverBrand[],
++  defaults: DiscoverBrand[]
++): string | null =>
++  isDefaultBrandList(brands, defaults) ? null : JSON.stringify(brands);
+diff --git a/src/components/Discover/constants.ts b/src/components/Discover/constants.ts
+index fbfef65d..6e94b9f7 100644
+--- a/src/components/Discover/constants.ts
++++ b/src/components/Discover/constants.ts
+@@ -89,6 +89,7 @@ export const sliderTitles = defineMessages('components.Discover', {
+   tmdbsearch: 'TMDB Search',
+   tmdbmoviestreamingservices: 'TMDB Movie Streaming Services',
+   tmdbtvstreamingservices: 'TMDB TV Streaming Services',
++  tmdblist: 'TMDB List',
+ });
+ 
+ export type FilterOptions = z.infer<typeof QueryFilterOptions>;
+diff --git a/src/components/Discover/index.tsx b/src/components/Discover/index.tsx
+index 2a6313ba..3ac3477d 100644
+--- a/src/components/Discover/index.tsx
++++ b/src/components/Discover/index.tsx
+@@ -27,7 +27,13 @@ import {
+   PencilIcon,
+   PlusIcon,
+ } from '@heroicons/react/24/solid';
+-import { DiscoverSliderType } from '@server/constants/discover';
++import {
++  DiscoverSliderType,
++  TMDB_LIST_ID_REGEX,
++  MAX_DISCOVER_NETWORKS,
++  MAX_DISCOVER_STUDIOS,
++} from '@server/constants/discover';
++import { ApiErrorCode } from '@server/constants/error';
+ import type DiscoverSlider from '@server/entity/DiscoverSlider';
+ import axios from 'axios';
+ import { useEffect, useState } from 'react';
+@@ -47,11 +53,53 @@ const messages = defineMessages('components.Discover', {
+   resetsuccess: 'Sucessfully reset discover customization settings.',
+   resetfailed:
+     'Something went wrong resetting the discover customization settings.',
++  toomanynetworks: 'A network list can contain at most {maxNetworks} networks.',
++  invalidnetworklist: 'The list of networks is not valid.',
++  toomanystudios: 'A studio list can contain at most {maxStudios} studios.',
++  invalidstudiolist: 'The list of studios is not valid.',
+   customizediscover: 'Customize Discover',
+   stopediting: 'Stop Editing',
+   createnewslider: 'Create New Slider',
+ });
+ 
++// After a slider is created, edited or deleted on the server, merge the fresh
++// list into the local one so unsaved changes (order, enabled state and the
++// networks and studios lists) are not thrown away.
++const mergeRefreshedSliders = (
++  current: Partial<DiscoverSlider>[],
++  refreshed: DiscoverSlider[]
++): Partial<DiscoverSlider>[] => {
++  const refreshedById = new Map<number | undefined, DiscoverSlider>(
++    refreshed.map((slider) => [slider.id, slider])
++  );
++  const currentIds = new Set(current.map((slider) => slider.id));
++
++  // New sliders are created with order -1, so the server lists them first
++  const added = refreshed.filter((slider) => !currentIds.has(slider.id));
++
++  const kept = current.flatMap((slider) => {
++    const refreshedSlider = refreshedById.get(slider.id);
++
++    if (!refreshedSlider) {
++      return [];
++    }
++
++    // Built-in sliders cannot be edited elsewhere, so the local copy is newer
++    return [
++      refreshedSlider.isBuiltIn
++        ? slider
++        : {
++            ...slider,
++            title: refreshedSlider.title,
++            type: refreshedSlider.type,
++            data: refreshedSlider.data,
++          },
++    ];
++  });
++
++  return [...added, ...kept];
++};
++
+ const Discover = () => {
+   const intl = useIntl();
+   const { hasPermission } = useUser();
+@@ -74,6 +122,29 @@ const Discover = () => {
+ 
+   const hasChanged = () => !Object.is(discoverData, sliders);
+ 
++  // Used by the Networks and Studios sliders to change their list locally
++  const updateSliderData = (
++    sliderId: number | undefined,
++    data: string | null
++  ) =>
++    setSliders((currentSliders) =>
++      currentSliders.map((currentSlider) =>
++        currentSlider.id === sliderId
++          ? { ...currentSlider, data }
++          : currentSlider
++      )
++    );
++
++  const refreshSliders = async () => {
++    const refreshed = await mutate();
++
++    if (refreshed) {
++      setSliders((currentSliders) =>
++        mergeRefreshedSliders(currentSliders, refreshed)
++      );
++    }
++  };
++
+   const updateSliders = async () => {
+     try {
+       await axios.post('/api/v1/settings/discover', sliders);
+@@ -84,8 +155,31 @@ const Discover = () => {
+       });
+       setIsEditing(false);
+       mutate();
+-    } catch {
+-      addToast(intl.formatMessage(messages.updatefailed), {
++    } catch (error) {
++      // A 400 carries an error code when the networks or studios list was
++      // rejected
++      const errorCode =
++        axios.isAxiosError(error) && error.response?.status === 400
++          ? error.response.data?.message
++          : undefined;
++
++      let toastMessage = intl.formatMessage(messages.updatefailed);
++
++      if (errorCode === ApiErrorCode.TooManyNetworks) {
++        toastMessage = intl.formatMessage(messages.toomanynetworks, {
++          maxNetworks: MAX_DISCOVER_NETWORKS,
++        });
++      } else if (errorCode === ApiErrorCode.InvalidNetworkList) {
++        toastMessage = intl.formatMessage(messages.invalidnetworklist);
++      } else if (errorCode === ApiErrorCode.TooManyStudios) {
++        toastMessage = intl.formatMessage(messages.toomanystudios, {
++          maxStudios: MAX_DISCOVER_STUDIOS,
++        });
++      } else if (errorCode === ApiErrorCode.InvalidStudioList) {
++        toastMessage = intl.formatMessage(messages.invalidstudiolist);
++      }
++
++      addToast(toastMessage, {
+         appearance: 'error',
+         autoDismiss: true,
+       });
+@@ -134,15 +228,7 @@ const Discover = () => {
+                 </span>
+               </div>
+               <div className="p-4">
+-                <CreateSlider
+-                  onCreate={async () => {
+-                    const newSliders = await mutate();
+-
+-                    if (newSliders) {
+-                      setSliders(newSliders);
+-                    }
+-                  }}
+-                />
++                <CreateSlider onCreate={refreshSliders} />
+               </div>
+             </div>
+           )}
+@@ -256,7 +342,13 @@ const Discover = () => {
+             );
+             break;
+           case DiscoverSliderType.STUDIOS:
+-            sliderComponent = <StudioSlider />;
++            sliderComponent = (
++              <StudioSlider
++                data={slider.data}
++                isEditing={isEditing}
++                onChange={(data) => updateSliderData(slider.id, data)}
++              />
++            );
+             break;
+           case DiscoverSliderType.POPULAR_TV:
+             sliderComponent = (
+@@ -283,7 +375,13 @@ const Discover = () => {
+             );
+             break;
+           case DiscoverSliderType.NETWORKS:
+-            sliderComponent = <NetworkSlider />;
++            sliderComponent = (
++              <NetworkSlider
++                data={slider.data}
++                isEditing={isEditing}
++                onChange={(data) => updateSliderData(slider.id, data)}
++              />
++            );
+             break;
+           case DiscoverSliderType.TMDB_MOVIE_KEYWORD:
+             sliderComponent = (
+@@ -398,6 +496,21 @@ const Discover = () => {
+               />
+             );
+             break;
++          case DiscoverSliderType.TMDB_LIST:
++            if (!slider.data || !TMDB_LIST_ID_REGEX.test(slider.data)) {
++              sliderComponent = null;
++              break;
++            }
++
++            sliderComponent = (
++              <MediaSlider
++                sliderKey={`custom-slider-${slider.id}`}
++                title={slider.title ?? ''}
++                url={`/api/v1/discover/list/${slider.data}`}
++                linkUrl={`/discover/list/${slider.data}`}
++              />
++            );
++            break;
+         }
+ 
+         if (isEditing) {
+@@ -405,17 +518,17 @@ const Discover = () => {
+             <DiscoverSliderEdit
+               key={`discover-slider-${slider.id}-edit`}
+               slider={slider}
+-              onDelete={async () => {
+-                const newSliders = await mutate();
+-
+-                if (newSliders) {
+-                  setSliders(newSliders);
+-                }
+-              }}
++              onDelete={refreshSliders}
+               onEnable={() => {
+-                const tempSliders = sliders.slice();
+-                tempSliders[index].enabled = !tempSliders[index].enabled;
+-                setSliders(tempSliders);
++                // Copy the slider instead of changing it, since the original
++                // object is shared with the SWR cache
++                setSliders(
++                  sliders.map((currentSlider, sliderIndex) =>
++                    sliderIndex === index
++                      ? { ...currentSlider, enabled: !currentSlider.enabled }
++                      : currentSlider
++                  )
++                );
+               }}
+               onPositionUpdate={(updatedItemId, position, hasClickedArrows) => {
+                 const originalPosition = sliders.findIndex(
+diff --git a/src/components/Discover/networks.ts b/src/components/Discover/networks.ts
+new file mode 100644
+index 00000000..ff7d01f4
+--- /dev/null
++++ b/src/components/Discover/networks.ts
+@@ -0,0 +1,61 @@
++import {
++  isDefaultBrandList,
++  parseBrandList,
++  serializeBrandList,
++  type DiscoverBrand,
++} from '@app/components/Discover/brandLists';
++
++export type DiscoverNetwork = DiscoverBrand;
++
++export const defaultDiscoverNetworks: DiscoverNetwork[] = [
++  { id: 213, name: 'Netflix', logoPath: '/wwemzKWzjKYJFfCeiB57q3r4Bcm.png' },
++  { id: 2739, name: 'Disney+', logoPath: '/gJ8VX6JSu3ciXHuC2dDGAo2lvwM.png' },
++  {
++    id: 1024,
++    name: 'Prime Video',
++    logoPath: '/ifhbNuuVnlwYy5oXA5VIb2YR8AZ.png',
++  },
++  { id: 2552, name: 'Apple TV+', logoPath: '/4KAy34EHvRM25Ih8wb82AuGU7zJ.png' },
++  { id: 453, name: 'Hulu', logoPath: '/pqUTCleNUiTLAVlelGxUgWn1ELh.png' },
++  { id: 49, name: 'HBO', logoPath: '/tuomPhY2UtuPTqqFnKMVHvSb724.png' },
++  {
++    id: 4353,
++    name: 'Discovery+',
++    logoPath: '/1D1bS3Dyw4ScYnFWTlBOvJXC3nb.png',
++  },
++  { id: 2, name: 'ABC', logoPath: '/ndAvF4JLsliGreX87jAc9GdjmJY.png' },
++  { id: 19, name: 'FOX', logoPath: '/1DSpHrWyOORkL9N2QHX7Adt31mQ.png' },
++  { id: 359, name: 'Cinemax', logoPath: '/6mSHSquNpfLgDdv6VnOOvC5Uz2h.png' },
++  { id: 174, name: 'AMC', logoPath: '/pmvRmATOCaDykE6JrVoeYxlFHw3.png' },
++  { id: 67, name: 'Showtime', logoPath: '/Allse9kbjiP6ExaQrnSpIhkurEi.png' },
++  { id: 318, name: 'Starz', logoPath: '/8GJjw3HHsAJYwIWKIPBPfqMxlEa.png' },
++  { id: 71, name: 'The CW', logoPath: '/ge9hzeaU7nMtQ4PjkFlc68dGAJ9.png' },
++  { id: 6, name: 'NBC', logoPath: '/o3OedEP0f9mfZr33jz2BfXOUK5.png' },
++  { id: 16, name: 'CBS', logoPath: '/nm8d7P7MJNiBLdgIzUK0gkuEA4r.png' },
++  {
++    id: 4330,
++    name: 'Paramount+',
++    logoPath: '/fi83B1oztoS47xxcemFdPMhIzK.png',
++  },
++  { id: 4, name: 'BBC One', logoPath: '/mVn7xESaTNmjBUyUtGNvDQd3CT1.png' },
++  {
++    id: 56,
++    name: 'Cartoon Network',
++    logoPath: '/c5OC6oVCg6QP4eqzW6XIq17CQjI.png',
++  },
++  { id: 80, name: 'Adult Swim', logoPath: '/9AKyspxVzywuaMuZ1Bvilu8sXly.png' },
++  { id: 13, name: 'Nickelodeon', logoPath: '/ikZXxg6GnwpzqiZbRPhJGaZapqB.png' },
++  { id: 3353, name: 'Peacock', logoPath: '/gIAcGTjKKr0KOHL5s4O36roJ8p7.png' },
++];
++
++export const parseDiscoverNetworks = (
++  data?: string | null
++): DiscoverNetwork[] => parseBrandList(data, defaultDiscoverNetworks);
++
++export const isDefaultDiscoverNetworks = (
++  networks: DiscoverNetwork[]
++): boolean => isDefaultBrandList(networks, defaultDiscoverNetworks);
++
++export const serializeDiscoverNetworks = (
++  networks: DiscoverNetwork[]
++): string | null => serializeBrandList(networks, defaultDiscoverNetworks);
+diff --git a/src/components/Discover/studios.ts b/src/components/Discover/studios.ts
+new file mode 100644
+index 00000000..05455f8b
+--- /dev/null
++++ b/src/components/Discover/studios.ts
+@@ -0,0 +1,48 @@
++import {
++  isDefaultBrandList,
++  parseBrandList,
++  serializeBrandList,
++  type DiscoverBrand,
++} from '@app/components/Discover/brandLists';
++
++export type DiscoverStudio = DiscoverBrand;
++
++export const defaultDiscoverStudios: DiscoverStudio[] = [
++  { id: 2, name: 'Disney', logoPath: '/wdrCwmRnLFJhEoH8GSfymY85KHT.png' },
++  {
++    id: 127928,
++    name: '20th Century Studios',
++    logoPath: '/h0rjX5vjW5r8yEnUBStFarjcLT4.png',
++  },
++  {
++    id: 34,
++    name: 'Sony Pictures',
++    logoPath: '/GagSvqWlyPdkFHMfQ3pNq6ix9P.png',
++  },
++  {
++    id: 174,
++    name: 'Warner Bros. Pictures',
++    logoPath: '/ky0xOc5OrhzkZ1N6KyUxacfQsCk.png',
++  },
++  { id: 33, name: 'Universal', logoPath: '/8lvHyhjr8oUKOOy2dKXoALWKdp0.png' },
++  { id: 4, name: 'Paramount', logoPath: '/fycMZt242LVjagMByZOLUGbCvv3.png' },
++  { id: 3, name: 'Pixar', logoPath: '/1TjvGVDMYsj6JBxOAkUHpPEwLf7.png' },
++  { id: 521, name: 'Dreamworks', logoPath: '/kP7t6RwGz2AvvTkvnI1uteEwHet.png' },
++  {
++    id: 420,
++    name: 'Marvel Studios',
++    logoPath: '/hUzeosd33nzE5MCNsZxCGEKTXaQ.png',
++  },
++  { id: 9993, name: 'DC', logoPath: '/2Tc1P3Ac8M479naPp1kYT3izLS5.png' },
++  { id: 41077, name: 'A24', logoPath: '/1ZXsGaFPgrgS6ZZGS37AqD5uU12.png' },
++];
++
++export const parseDiscoverStudios = (data?: string | null): DiscoverStudio[] =>
++  parseBrandList(data, defaultDiscoverStudios);
++
++export const isDefaultDiscoverStudios = (studios: DiscoverStudio[]): boolean =>
++  isDefaultBrandList(studios, defaultDiscoverStudios);
++
++export const serializeDiscoverStudios = (
++  studios: DiscoverStudio[]
++): string | null => serializeBrandList(studios, defaultDiscoverStudios);
+diff --git a/src/components/MediaSlider/index.tsx b/src/components/MediaSlider/index.tsx
+index 6bf61aaf..b9c8228a 100644
+--- a/src/components/MediaSlider/index.tsx
++++ b/src/components/MediaSlider/index.tsx
+@@ -132,7 +132,7 @@ const MediaSlider = ({
+         case 'movie':
+           return (
+             <TitleCard
+-              key={title.id}
++              key={`${title.mediaType}:${title.id}`}
+               id={title.id}
+               isAddedToWatchlist={title.mediaInfo?.watchlists?.length ?? 0}
+               image={title.posterPath}
+@@ -148,7 +148,7 @@ const MediaSlider = ({
+         case 'tv':
+           return (
+             <TitleCard
+-              key={title.id}
++              key={`${title.mediaType}:${title.id}`}
+               id={title.id}
+               isAddedToWatchlist={title.mediaInfo?.watchlists?.length ?? 0}
+               image={title.posterPath}
+@@ -164,6 +164,7 @@ const MediaSlider = ({
+         case 'person':
+           return (
+             <PersonCard
++              key={`${title.mediaType}:${title.id}`}
+               personId={title.id}
+               name={title.name}
+               profilePath={title.profilePath}
+diff --git a/src/hooks/useDiscover.ts b/src/hooks/useDiscover.ts
+index d2286e7a..e3fdb80f 100644
+--- a/src/hooks/useDiscover.ts
++++ b/src/hooks/useDiscover.ts
+@@ -96,7 +96,7 @@ const useDiscover = <
+     }
+   );
+ 
+-  const resultIds: Set<number> = new Set<number>();
++  const resultIds: Set<string> = new Set<string>();
+ 
+   const isLoadingInitialData = !data && !error;
+   const isLoadingMore =
+@@ -114,8 +114,9 @@ const useDiscover = <
+     const results: T[] = [];
+ 
+     for (const result of v.results) {
+-      if (!resultIds.has(result.id)) {
+-        resultIds.add(result.id);
++      const resultKey = `${result.mediaType}:${result.id}`;
++      if (!resultIds.has(resultKey)) {
++        resultIds.add(resultKey);
+         results.push(result);
+       }
+     }
+diff --git a/src/hooks/useSavedFilters.ts b/src/hooks/useSavedFilters.ts
+index 63703269..2c395d10 100644
+--- a/src/hooks/useSavedFilters.ts
++++ b/src/hooks/useSavedFilters.ts
+@@ -1,5 +1,5 @@
+ import type { FilterOptions } from '@app/components/Discover/constants';
+-import { QueryFilterOptions } from '@app/components/Discover/constants';
++import { DiscoverFilterQuerySchema as QueryFilterOptions } from '@server/discover/schema';
+ import useToasts from '@app/hooks/useToasts';
+ import defineMessages from '@app/utils/defineMessages';
+ import { useIntl } from 'react-intl';
+diff --git a/src/i18n/locale/en.json b/src/i18n/locale/en.json
+index f4d3fb1f..b726ff0e 100644
+--- a/src/i18n/locale/en.json
++++ b/src/i18n/locale/en.json
+@@ -37,6 +37,7 @@
+   "components.Discover.CreateSlider.nooptions": "No results.",
+   "components.Discover.CreateSlider.providetmdbgenreid": "Provide a TMDB Genre ID",
+   "components.Discover.CreateSlider.providetmdbkeywordid": "Provide a TMDB Keyword ID",
++  "components.Discover.CreateSlider.providetmdblistid": "Provide a TMDB List ID",
+   "components.Discover.CreateSlider.providetmdbnetwork": "Provide TMDB Network ID",
+   "components.Discover.CreateSlider.providetmdbsearch": "Provide a search query",
+   "components.Discover.CreateSlider.providetmdbstudio": "Provide TMDB Studio ID",
+@@ -47,6 +48,7 @@
+   "components.Discover.CreateSlider.starttyping": "Starting typing to search.",
+   "components.Discover.CreateSlider.validationDatarequired": "You must provide a data value.",
+   "components.Discover.CreateSlider.validationTitlerequired": "You must provide a title.",
++  "components.Discover.CreateSlider.validationTmdbListId": "The TMDB List ID must be a positive number with at most 12 digits.",
+   "components.Discover.DiscoverMovieGenre.genreMovies": "{genre} Movies",
+   "components.Discover.DiscoverMovieKeyword.keywordMovies": "{keywordTitle} Movies",
+   "components.Discover.DiscoverMovieLanguage.languageMovies": "{language} Movies",
+@@ -112,11 +114,39 @@
+   "components.Discover.FilterSlideover.voteCount": "Number of votes between {minValue} and {maxValue}",
+   "components.Discover.MovieGenreList.moviegenres": "Movie Genres",
+   "components.Discover.MovieGenreSlider.moviegenres": "Movie Genres",
++  "components.Discover.NetworkSlider.Editor.addNetwork": "Add",
++  "components.Discover.NetworkSlider.Editor.duplicateNetwork": "{name} is already in the list.",
++  "components.Discover.NetworkSlider.Editor.editNetworks": "Displayed networks",
++  "components.Discover.NetworkSlider.Editor.invalidNetworkId": "Enter a TMDB Network ID.",
++  "components.Discover.NetworkSlider.Editor.moveDown": "Move {name} down",
++  "components.Discover.NetworkSlider.Editor.moveUp": "Move {name} up",
++  "components.Discover.NetworkSlider.Editor.networkAdded": "{name} has been added to the list.",
++  "components.Discover.NetworkSlider.Editor.networkIdPlaceholder": "TMDB Network ID",
++  "components.Discover.NetworkSlider.Editor.networkLookupFailed": "Could not find that network.",
++  "components.Discover.NetworkSlider.Editor.networkMissingLogo": "{name} has no logo, so it cannot be added.",
++  "components.Discover.NetworkSlider.Editor.removeNetwork": "Remove {name}",
++  "components.Discover.NetworkSlider.Editor.resetToDefaultNetworks": "Reset to Default Networks",
++  "components.Discover.NetworkSlider.Editor.tooManyNetworks": "A network list can contain at most {max} networks.",
++  "components.Discover.NetworkSlider.emptyNetworks": "No networks selected.",
+   "components.Discover.NetworkSlider.networks": "Networks",
+   "components.Discover.PlexWatchlistSlider.emptywatchlist": "Media added to your <PlexWatchlistSupportLink>Plex Watchlist</PlexWatchlistSupportLink> will appear here.",
+   "components.Discover.PlexWatchlistSlider.plexwatchlist": "Your Watchlist",
+   "components.Discover.RecentRequestsSlider.unableToConnect": "Unable to connect to {services}. Some information may be unavailable.",
+   "components.Discover.RecentlyAddedSlider.recentlyAdded": "Recently Added",
++  "components.Discover.StudioSlider.Editor.addStudio": "Add",
++  "components.Discover.StudioSlider.Editor.duplicateStudio": "{name} is already in the list.",
++  "components.Discover.StudioSlider.Editor.editStudios": "Displayed studios",
++  "components.Discover.StudioSlider.Editor.invalidStudioId": "Enter a TMDB Studio ID.",
++  "components.Discover.StudioSlider.Editor.moveDown": "Move {name} down",
++  "components.Discover.StudioSlider.Editor.moveUp": "Move {name} up",
++  "components.Discover.StudioSlider.Editor.removeStudio": "Remove {name}",
++  "components.Discover.StudioSlider.Editor.resetToDefaultStudios": "Reset to Default Studios",
++  "components.Discover.StudioSlider.Editor.studioAdded": "{name} has been added to the list.",
++  "components.Discover.StudioSlider.Editor.studioIdPlaceholder": "TMDB Studio ID",
++  "components.Discover.StudioSlider.Editor.studioLookupFailed": "Could not find that studio.",
++  "components.Discover.StudioSlider.Editor.studioMissingLogo": "{name} has no logo, so it cannot be added.",
++  "components.Discover.StudioSlider.Editor.tooManyStudios": "A studio list can contain at most {max} studios.",
++  "components.Discover.StudioSlider.emptyStudios": "No studios selected.",
+   "components.Discover.StudioSlider.studios": "Studios",
+   "components.Discover.TvGenreList.seriesgenres": "Series Genres",
+   "components.Discover.TvGenreSlider.tvgenres": "Series Genres",
+@@ -124,6 +154,8 @@
+   "components.Discover.customizediscover": "Customize Discover",
+   "components.Discover.discover": "Discover",
+   "components.Discover.emptywatchlist": "Media added to your <PlexWatchlistSupportLink>Plex Watchlist</PlexWatchlistSupportLink> will appear here.",
++  "components.Discover.invalidnetworklist": "The list of networks is not valid.",
++  "components.Discover.invalidstudiolist": "The list of studios is not valid.",
+   "components.Discover.moviegenres": "Movie Genres",
+   "components.Discover.networks": "Networks",
+   "components.Discover.plexwatchlist": "Your Watchlist",
+@@ -139,6 +171,7 @@
+   "components.Discover.studios": "Studios",
+   "components.Discover.timeWindowDay": "Daily",
+   "components.Discover.timeWindowWeek": "Weekly",
++  "components.Discover.tmdblist": "TMDB List",
+   "components.Discover.tmdbmoviegenre": "TMDB Movie Genre",
+   "components.Discover.tmdbmoviekeyword": "TMDB Movie Keyword",
+   "components.Discover.tmdbmoviestreamingservices": "TMDB Movie Streaming Services",
+@@ -148,6 +181,8 @@
+   "components.Discover.tmdbtvgenre": "TMDB Series Genre",
+   "components.Discover.tmdbtvkeyword": "TMDB Series Keyword",
+   "components.Discover.tmdbtvstreamingservices": "TMDB TV Streaming Services",
++  "components.Discover.toomanynetworks": "A network list can contain at most {maxNetworks} networks.",
++  "components.Discover.toomanystudios": "A studio list can contain at most {maxStudios} studios.",
+   "components.Discover.trending": "Trending",
+   "components.Discover.tvgenres": "Series Genres",
+   "components.Discover.upcoming": "Upcoming Movies",
+@@ -1363,7 +1398,7 @@
+   "components.Setup.librarieserror": "Unable to load libraries from your media server. Check that it is reachable and still configured correctly.",
+   "components.Setup.servertype": "Choose Server Type",
+   "components.Setup.setup": "Setup",
+-  "components.Setup.signin": "Sign In",
++  "components.Setup.signin": "Sign in to your account",
+   "components.Setup.signinMessage": "Get started by signing in",
+   "components.Setup.signinWithEmby": "Enter your Emby details",
+   "components.Setup.signinWithJellyfin": "Enter your Jellyfin details",
+diff --git a/src/pages/discover/list/[listId].tsx b/src/pages/discover/list/[listId].tsx
+new file mode 100644
+index 00000000..c90db356
+--- /dev/null
++++ b/src/pages/discover/list/[listId].tsx
+@@ -0,0 +1,8 @@
++import DiscoverTmdbList from '@app/components/Discover/DiscoverTmdbList';
++import type { NextPage } from 'next';
++
++const DiscoverTmdbListPage: NextPage = () => {
++  return <DiscoverTmdbList />;
++};
++
++export default DiscoverTmdbListPage;
+-- 
+2.54.0 (Apple Git-157)
+
