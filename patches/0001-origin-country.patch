@@ -1,0 +1,277 @@
+From 19162b8747db8e3933383df8d9111699a07cc0eb Mon Sep 17 00:00:00 2001
+From: John Fearnside <29286841+jfearnside@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 18:01:45 -0700
+Subject: [PATCH] feat(discover): add country of origin filter
+
+Adds a "Country of Origin" multi-select to the Discover TV and Movies
+filter panel. Selected ISO 3166-1 codes are passed to TMDB as
+with_origin_country (pipe-separated, OR).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ server/api/themoviedb/index.ts                |  6 ++
+ server/routes/discover.ts                     |  7 +++
+ .../Discover/FilterSlideover/index.tsx        | 14 +++++
+ src/components/Discover/constants.ts          |  5 ++
+ src/components/Selector/index.tsx             | 57 +++++++++++++++++++
+ src/i18n/locale/en.json                       |  2 +
+ 6 files changed, 91 insertions(+)
+
+diff --git a/server/api/themoviedb/index.ts b/server/api/themoviedb/index.ts
+index 4693b3e8..eaa2ea9b 100644
+--- a/server/api/themoviedb/index.ts
++++ b/server/api/themoviedb/index.ts
+@@ -109,6 +109,7 @@ interface DiscoverMovieOptions {
+   certificationGte?: string;
+   certificationLte?: string;
+   certificationCountry?: string;
++  originCountry?: string;
+ }
+ 
+ interface DiscoverTvOptions {
+@@ -136,6 +137,7 @@ interface DiscoverTvOptions {
+   certificationGte?: string;
+   certificationLte?: string;
+   certificationCountry?: string;
++  originCountry?: string;
+ }
+ 
+ const TV_DETAILS_TTL = 43200;
+@@ -702,6 +704,7 @@ class TheMovieDb extends ExternalAPI implements TvShowProvider {
+     certificationGte,
+     certificationLte,
+     certificationCountry,
++    originCountry,
+   }: DiscoverMovieOptions = {}): Promise<TmdbSearchMovieResponse> => {
+     try {
+       const defaultFutureDate = new Date(
+@@ -754,6 +757,7 @@ class TheMovieDb extends ExternalAPI implements TvShowProvider {
+           'certification.gte': certificationGte,
+           'certification.lte': certificationLte,
+           certification_country: certificationCountry,
++          with_origin_country: originCountry,
+         },
+       });
+ 
+@@ -790,6 +794,7 @@ class TheMovieDb extends ExternalAPI implements TvShowProvider {
+     certificationGte,
+     certificationLte,
+     certificationCountry,
++    originCountry,
+   }: DiscoverTvOptions = {}): Promise<TmdbSearchTvResponse> => {
+     try {
+       const defaultFutureDate = new Date(
+@@ -842,6 +847,7 @@ class TheMovieDb extends ExternalAPI implements TvShowProvider {
+           'certification.gte': certificationGte,
+           'certification.lte': certificationLte,
+           certification_country: certificationCountry,
++          with_origin_country: originCountry,
+         },
+       });
+ 
+diff --git a/server/routes/discover.ts b/server/routes/discover.ts
+index a949764e..c6619b97 100644
+--- a/server/routes/discover.ts
++++ b/server/routes/discover.ts
+@@ -88,6 +88,11 @@ const QueryFilterOptions = z.object({
+   certificationLte: z.coerce.string().optional(),
+   certificationCountry: z.coerce.string().optional(),
+   certificationMode: z.enum(['exact', 'range']).optional(),
++  originCountry: z
++    .string()
++    .regex(/^[A-Z]{2}(\|[A-Z]{2})*$/)
++    .optional()
++    .catch(undefined),
+ });
+ 
+ export type FilterOptions = z.infer<typeof QueryFilterOptions>;
+@@ -137,6 +142,7 @@ discoverRoutes.get('/movies', async (req, res, next) => {
+       certificationGte: query.certificationGte,
+       certificationLte: query.certificationLte,
+       certificationCountry: query.certificationCountry,
++      originCountry: query.originCountry,
+     });
+ 
+     const media = await Media.getRelatedMedia(
+@@ -450,6 +456,7 @@ discoverRoutes.get('/tv', async (req, res, next) => {
+       certificationGte: query.certificationGte,
+       certificationLte: query.certificationLte,
+       certificationCountry: query.certificationCountry,
++      originCountry: query.originCountry,
+     });
+ 
+     const media = await Media.getRelatedMedia(
+diff --git a/src/components/Discover/FilterSlideover/index.tsx b/src/components/Discover/FilterSlideover/index.tsx
+index a20cb501..95ea54af 100644
+--- a/src/components/Discover/FilterSlideover/index.tsx
++++ b/src/components/Discover/FilterSlideover/index.tsx
+@@ -6,6 +6,7 @@ import { countActiveFilters } from '@app/components/Discover/constants';
+ import LanguageSelector from '@app/components/LanguageSelector';
+ import {
+   CompanySelector,
++  CountrySelector,
+   GenreSelector,
+   KeywordSelector,
+   StatusSelector,
+@@ -35,6 +36,7 @@ const messages = defineMessages('components.Discover.FilterSlideover', {
+   keywords: 'Keywords',
+   excludeKeywords: 'Exclude Keywords',
+   originalLanguage: 'Original Language',
++  originCountry: 'Country of Origin',
+   runtimeText: '{minValue}-{maxValue} minute runtime',
+   ratingText: 'Ratings between {minValue} and {maxValue}',
+   clearfilters: 'Clear Active Filters',
+@@ -206,6 +208,18 @@ const FilterSlideover = ({
+             updateQueryParams('language', value);
+           }}
+         />
++        <span className="text-lg font-semibold">
++          {intl.formatMessage(messages.originCountry)}
++        </span>
++        <CountrySelector
++          defaultValue={currentFilters.originCountry}
++          onChange={(value) => {
++            updateQueryParams(
++              'originCountry',
++              value?.map((v) => v.value).join('|')
++            );
++          }}
++        />
+         <span className="text-lg font-semibold">
+           {intl.formatMessage(messages.certification)}
+         </span>
+diff --git a/src/components/Discover/constants.ts b/src/components/Discover/constants.ts
+index 4ce5e34f..35d1105b 100644
+--- a/src/components/Discover/constants.ts
++++ b/src/components/Discover/constants.ts
+@@ -115,6 +115,7 @@ export const QueryFilterOptions = z.object({
+   certificationLte: z.string().optional(),
+   certificationCountry: z.string().optional(),
+   certificationMode: z.enum(['exact', 'range']).optional(),
++  originCountry: z.string().optional(),
+ });
+ 
+ export type FilterOptions = z.infer<typeof QueryFilterOptions>;
+@@ -218,6 +219,10 @@ export const prepareFilterValues = (
+     filterValues.certificationCountry = values.certificationCountry;
+   }
+ 
++  if (values.originCountry) {
++    filterValues.originCountry = values.originCountry;
++  }
++
+   if (values.certificationMode) {
+     filterValues.certificationMode = values.certificationMode;
+   } else if (values.certification) {
+diff --git a/src/components/Selector/index.tsx b/src/components/Selector/index.tsx
+index b83009d9..b1db47f6 100644
+--- a/src/components/Selector/index.tsx
++++ b/src/components/Selector/index.tsx
+@@ -13,6 +13,7 @@ import type {
+   TmdbKeywordSearchResponse,
+ } from '@server/api/themoviedb/interfaces';
+ import type { UserResultsResponse } from '@server/interfaces/api/userInterfaces';
++import type { Region } from '@server/lib/settings';
+ import type {
+   Keyword,
+   ProductionCompany,
+@@ -23,6 +24,7 @@ import orderBy from 'lodash/orderBy';
+ import { useEffect, useMemo, useState } from 'react';
+ import { useIntl } from 'react-intl';
+ import type { MultiValue, SingleValue } from 'react-select';
++import Select from 'react-select';
+ import AsyncSelect from 'react-select/async';
+ import useSWR from 'swr';
+ 
+@@ -36,6 +38,7 @@ const messages = defineMessages('components.Selector', {
+   showmore: 'Show More',
+   showless: 'Show Less',
+   searchStatus: 'Select status...',
++  searchCountries: 'Select countries…',
+   returningSeries: 'Returning Series',
+   planned: 'Planned',
+   inProduction: 'In Production',
+@@ -287,6 +290,60 @@ export const StatusSelector = ({
+   );
+ };
+ 
++type CountryOption = {
++  label: string;
++  value: string;
++};
++
++type CountrySelectorProps = {
++  defaultValue?: string;
++  onChange: (value: MultiValue<CountryOption> | null) => void;
++};
++
++export const CountrySelector = ({
++  defaultValue,
++  onChange,
++}: CountrySelectorProps) => {
++  const intl = useIntl();
++  const { data: regions } = useSWR<Region[]>('/api/v1/regions');
++
++  const options = useMemo(
++    () =>
++      orderBy(
++        (regions ?? []).map((region) => ({
++          value: region.iso_3166_1,
++          label:
++            intl.formatDisplayName(region.iso_3166_1, {
++              type: 'region',
++              fallback: 'none',
++            }) ?? region.english_name,
++        })),
++        'label'
++      ),
++    [intl, regions]
++  );
++
++  const selectedOptions = useMemo(() => {
++    const codes = defaultValue ? defaultValue.split('|') : [];
++    return options.filter((option) => codes.includes(option.value));
++  }, [defaultValue, options]);
++
++  return (
++    <Select
++      className="react-select-container"
++      classNamePrefix="react-select"
++      isMulti
++      isLoading={!regions}
++      options={options}
++      value={selectedOptions}
++      placeholder={intl.formatMessage(messages.searchCountries)}
++      onChange={(value) => {
++        onChange(value);
++      }}
++    />
++  );
++};
++
+ export const KeywordSelector = ({
+   isMulti,
+   isDisabled,
+diff --git a/src/i18n/locale/en.json b/src/i18n/locale/en.json
+index 4a1a0eec..d90177f7 100644
+--- a/src/i18n/locale/en.json
++++ b/src/i18n/locale/en.json
+@@ -90,6 +90,7 @@
+   "components.Discover.FilterSlideover.from": "From",
+   "components.Discover.FilterSlideover.genres": "Genres",
+   "components.Discover.FilterSlideover.keywords": "Keywords",
++  "components.Discover.FilterSlideover.originCountry": "Country of Origin",
+   "components.Discover.FilterSlideover.originalLanguage": "Original Language",
+   "components.Discover.FilterSlideover.ratingText": "Ratings between {minValue} and {maxValue}",
+   "components.Discover.FilterSlideover.releaseDate": "Release Date",
+@@ -634,6 +635,7 @@
+   "components.Selector.pilot": "Pilot",
+   "components.Selector.planned": "Planned",
+   "components.Selector.returningSeries": "Returning Series",
++  "components.Selector.searchCountries": "Select countries…",
+   "components.Selector.searchGenres": "Select genres…",
+   "components.Selector.searchKeywords": "Search keywords…",
+   "components.Selector.searchStatus": "Select status...",
+-- 
+2.54.0 (Apple Git-157)
+
