@@ -16,13 +16,14 @@ import {
   USCertificationSelector,
   WatchProviderSelector,
 } from '@app/components/Selector';
+import useSavedFilters from '@app/hooks/useSavedFilters';
 import useSettings from '@app/hooks/useSettings';
 import {
   useBatchUpdateQueryParams,
   useUpdateQueryParams,
 } from '@app/hooks/useUpdateQueryParams';
 import defineMessages from '@app/utils/defineMessages';
-import { XCircleIcon } from '@heroicons/react/24/outline';
+import { BookmarkSquareIcon, XCircleIcon } from '@heroicons/react/24/outline';
 import Datepicker from '@seerr-team/react-tailwindcss-datepicker';
 import type { DimensionKey } from '@server/discover/types';
 import { useEffect, useState } from 'react';
@@ -54,6 +55,7 @@ const messages = defineMessages('components.Discover.FilterSlideover', {
   status: 'Status',
   showType: 'Show Type',
   certification: 'Content Rating',
+  saveActiveFilters: 'Save Active Filters',
 });
 
 // TMDB vote counts run into the tens of thousands for well-known titles;
@@ -126,6 +128,16 @@ const FilterSlideover = ({
   const { currentSettings } = useSettings();
   const updateQueryParams = useUpdateQueryParams({});
   const batchUpdateQueryParams = useBatchUpdateQueryParams({});
+  const { saveFilters, getSavedFilters, removeSavedFilters } =
+    useSavedFilters(type);
+
+  useEffect(() => {
+    const savedFilters = getSavedFilters();
+    if (savedFilters && Object.keys(currentFilters).length === 0) {
+      batchUpdateQueryParams(savedFilters);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Per-section include/exclude mode. Initialised from the URL: if an exclude
   // param is present, the switch starts in exclude mode.
@@ -640,7 +652,19 @@ const FilterSlideover = ({
             }}
           />
         </div>
-        <div className="pt-4">
+        <div className="flex flex-col gap-2 pt-4">
+          <Button
+            className="w-full"
+            buttonType="primary"
+            disabled={Object.keys(currentFilters).length === 0}
+            onClick={() => {
+              saveFilters(currentFilters);
+              onClose();
+            }}
+          >
+            <BookmarkSquareIcon />
+            <span>{intl.formatMessage(messages.saveActiveFilters)}</span>
+          </Button>
           <Button
             className="w-full"
             disabled={Object.keys(currentFilters).length === 0}
@@ -652,6 +676,7 @@ const FilterSlideover = ({
                 copyCurrent[k] = undefined;
               });
               batchUpdateQueryParams(copyCurrent);
+              removeSavedFilters();
               onClose();
             }}
           >
