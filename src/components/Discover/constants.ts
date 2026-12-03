@@ -89,6 +89,7 @@ export const sliderTitles = defineMessages('components.Discover', {
   tmdbsearch: 'TMDB Search',
   tmdbmoviestreamingservices: 'TMDB Movie Streaming Services',
   tmdbtvstreamingservices: 'TMDB TV Streaming Services',
+  tmdblist: 'TMDB List',
 });
 
 export type FilterOptions = z.infer<typeof QueryFilterOptions>;

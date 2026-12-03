@@ -1,5 +1,5 @@
 import type { FilterOptions } from '@app/components/Discover/constants';
-import { QueryFilterOptions } from '@app/components/Discover/constants';
+import { DiscoverFilterQuerySchema as QueryFilterOptions } from '@server/discover/schema';
 import useToasts from '@app/hooks/useToasts';
 import defineMessages from '@app/utils/defineMessages';
 import { useIntl } from 'react-intl';
