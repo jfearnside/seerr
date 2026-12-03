@@ -137,6 +137,7 @@ interface DiscoverTvOptions {
   watchRegion?: string;
   watchProviders?: string;
   withStatus?: string; // Returning Series: 0 Planned: 1 In Production: 2 Ended: 3 Cancelled: 4 Pilot: 5
+  withType?: string; // Documentary: 0 News: 1 Miniseries: 2 Reality: 3 Scripted: 4 Talk Show: 5 Video: 6
   certification?: string;
   certificationGte?: string;
   certificationLte?: string;
@@ -803,6 +804,7 @@ class TheMovieDb extends ExternalAPI implements TvShowProvider {
     watchProviders,
     watchRegion,
     withStatus,
+    withType,
     certification,
     certificationGte,
     certificationLte,
@@ -858,6 +860,7 @@ class TheMovieDb extends ExternalAPI implements TvShowProvider {
           with_watch_providers: watchProviders,
           watch_region: watchRegion,
           with_status: withStatus,
+          with_type: withType,
           certification: certification,
           'certification.gte': certificationGte,
           'certification.lte': certificationLte,

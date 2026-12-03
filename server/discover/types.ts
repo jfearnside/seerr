@@ -37,6 +37,7 @@ export const DISCOVER_DIMENSIONS = {
   language: { includeKey: 'language', excludeKey: 'excludeLanguages' },
   country: { includeKey: 'country', excludeKey: 'excludeCountries' },
   status: { includeKey: 'status', excludeKey: 'excludeStatus' },
+  showType: { includeKey: 'showType', excludeKey: 'excludeShowType' },
 } as const satisfies Record<string, DimensionKeys>;
 
 /** Structured dimension key — derived from the registry. */
@@ -124,6 +125,7 @@ export interface TmdbDiscoverTvParams {
   watchProviders?: string;
   excludeWatchProviders?: string;
   withStatus?: string;
+  withType?: string;
   certification?: string;
   certificationGte?: string;
   certificationLte?: string;

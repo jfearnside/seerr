@@ -6174,6 +6174,18 @@ paths:
             type: string
             example: '2,3'
           description: Comma-separated status IDs to exclude
+        - in: query
+          name: showType
+          schema:
+            type: string
+            example: '2|4'
+          description: TV types to include (0 Documentary, 1 News, 2 Miniseries, 3 Reality, 4 Scripted, 5 Talk Show, 6 Video)
+        - in: query
+          name: excludeShowType
+          schema:
+            type: string
+            example: '3|5'
+          description: TV types to exclude (same IDs as showType)
       responses:
         '200':
           description: Results

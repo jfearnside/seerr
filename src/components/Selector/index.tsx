@@ -24,6 +24,7 @@ import orderBy from 'lodash/orderBy';
 import { useEffect, useMemo, useState } from 'react';
 import { useIntl } from 'react-intl';
 import type { MultiValue, SingleValue } from 'react-select';
+import Select from 'react-select';
 import AsyncSelect from 'react-select/async';
 import useSWR from 'swr';
 
@@ -48,6 +49,14 @@ const messages = defineMessages('components.Selector', {
   allStudios: 'All Studios',
   allKeywords: '-',
   allStatuses: 'All Statuses',
+  allShowTypes: 'All Types',
+  documentary: 'Documentary',
+  news: 'News',
+  miniseries: 'Miniseries',
+  reality: 'Reality',
+  scripted: 'Scripted',
+  talkShow: 'Talk Show',
+  video: 'Video',
   allCountries: 'All Production Countries',
 });
 
@@ -286,6 +295,49 @@ export const StatusSelector = ({
       isDisabled={isDisabled}
       loadOptions={loadStatusOptions}
       placeholder={intl.formatMessage(messages.allStatuses)}
+      onChange={(value) => {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        onChange(value as any);
+      }}
+    />
+  );
+};
+
+export const ShowTypeSelector = ({
+  isMulti,
+  isDisabled,
+  defaultValue,
+  onChange,
+}: BaseSelectorMultiProps | BaseSelectorSingleProps) => {
+  const intl = useIntl();
+
+  const options = useMemo(
+    () => [
+      { label: intl.formatMessage(messages.scripted), value: 4 },
+      { label: intl.formatMessage(messages.miniseries), value: 2 },
+      { label: intl.formatMessage(messages.documentary), value: 0 },
+      { label: intl.formatMessage(messages.reality), value: 3 },
+      { label: intl.formatMessage(messages.talkShow), value: 5 },
+      { label: intl.formatMessage(messages.news), value: 1 },
+      { label: intl.formatMessage(messages.video), value: 6 },
+    ],
+    [intl]
+  );
+
+  const selectedOptions = useMemo(() => {
+    const ids = defaultValue ? defaultValue.split(/[,|]/).map(Number) : [];
+    return options.filter((option) => ids.includes(option.value));
+  }, [defaultValue, options]);
+
+  return (
+    <Select
+      className="react-select-container"
+      classNamePrefix="react-select"
+      isMulti={isMulti}
+      isDisabled={isDisabled}
+      options={options}
+      value={isMulti ? selectedOptions : (selectedOptions[0] ?? null)}
+      placeholder={intl.formatMessage(messages.allShowTypes)}
       onChange={(value) => {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         onChange(value as any);

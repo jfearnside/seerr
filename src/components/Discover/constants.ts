@@ -160,6 +160,14 @@ export const prepareFilterValues = (
     filterValues.excludeStatus = values.excludeStatus;
   }
 
+  if (values.showType) {
+    filterValues.showType = values.showType;
+  }
+
+  if (values.excludeShowType) {
+    filterValues.excludeShowType = values.excludeShowType;
+  }
+
   if (values.country) {
     filterValues.country = values.country;
   }

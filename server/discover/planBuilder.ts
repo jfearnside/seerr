@@ -12,6 +12,10 @@ const PAGE_SIZE = 20;
 
 const ALL_TV_STATUS = ['0', '1', '2', '3', '4', '5'];
 
+// TMDB TV types: Documentary 0, News 1, Miniseries 2, Reality 3,
+// Scripted 4, Talk Show 5, Video 6.
+const ALL_TV_TYPES = ['0', '1', '2', '3', '4', '5', '6'];
+
 /** Normalise a date string to YYYY-MM-DD as TMDB expects. */
 const normalizeDate = (d?: string): string | undefined =>
   d ? new Date(d).toISOString().split('T')[0] : undefined;
@@ -114,6 +118,20 @@ export function buildDiscoverPlan(
       );
     } else if (dim(filter.status).include?.length) {
       tvOptions.withStatus = filter.status!.include!.join('|');
+    }
+  }
+
+  // TV show type — no without_type param, so exclude by asking for the
+  // complement of the excluded values via with_type.
+  if (mediaType === 'tv') {
+    const tvOptions = discoverOptions as TmdbDiscoverTvParams;
+    if (dim(filter.showType).exclude?.length) {
+      tvOptions.withType = buildComplement(
+        ALL_TV_TYPES,
+        filter.showType!.exclude!
+      );
+    } else if (dim(filter.showType).include?.length) {
+      tvOptions.withType = filter.showType!.include!.join('|');
     }
   }
 

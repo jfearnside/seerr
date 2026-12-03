@@ -41,6 +41,8 @@ export const FILTER_CAPABILITIES: {
     // Movies have no status field on the TMDB discover endpoint — the section
     // is hidden entirely (both flags false).
     status: { include: false, exclude: false },
+    // Show type is a TV-only field.
+    showType: { include: false, exclude: false },
   },
   tv: {
     genres: { include: true, exclude: true },
@@ -59,6 +61,10 @@ export const FILTER_CAPABILITIES: {
     status: {
       include: true, // TMDB: with_status
       exclude: true, // no without_status; excluded via complement query
+    },
+    showType: {
+      include: true, // TMDB: with_type
+      exclude: true, // no without_type; excluded via complement query
     },
   },
 };

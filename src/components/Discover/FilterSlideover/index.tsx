@@ -11,6 +11,7 @@ import {
   CountrySelector,
   GenreSelector,
   KeywordSelector,
+  ShowTypeSelector,
   StatusSelector,
   USCertificationSelector,
   WatchProviderSelector,
@@ -51,6 +52,7 @@ const messages = defineMessages('components.Discover.FilterSlideover', {
   streamingservices: 'Streaming Services',
   voteCount: 'Number of votes between {minValue} and {maxValue}',
   status: 'Status',
+  showType: 'Show Type',
   certification: 'Content Rating',
 });
 
@@ -136,6 +138,9 @@ const FilterSlideover = ({
   const [statusExclude, setStatusExclude] = useState(
     !!currentFilters.excludeStatus
   );
+  const [showTypeExclude, setShowTypeExclude] = useState(
+    !!currentFilters.excludeShowType
+  );
   const [keywordExclude, setKeywordExclude] = useState(
     !!currentFilters.excludeKeywords
   );
@@ -153,6 +158,7 @@ const FilterSlideover = ({
     setStudioExclude(!!currentFilters.excludeStudio);
     setGenreExclude(!!currentFilters.excludeGenres);
     setStatusExclude(!!currentFilters.excludeStatus);
+    setShowTypeExclude(!!currentFilters.excludeShowType);
     setKeywordExclude(!!currentFilters.excludeKeywords);
     setLanguageExclude(!!currentFilters.excludeLanguages);
     setCountryExclude(!!currentFilters.excludeCountries);
@@ -335,6 +341,37 @@ const FilterSlideover = ({
               onChange={(value) => {
                 updateQueryParams(
                   statusExclude ? 'excludeStatus' : 'status',
+                  value?.map((v) => v.value).join('|')
+                );
+              }}
+            />
+          </div>
+        )}
+        {type === 'tv' && (
+          <div>
+            <FilterSectionHeading
+              title={intl.formatMessage(messages.showType)}
+              dimension="showType"
+              type={type}
+              excludeMode={showTypeExclude}
+              onToggleExclude={(next) =>
+                toggleSection(
+                  { include: 'showType', exclude: 'excludeShowType' },
+                  next,
+                  setShowTypeExclude
+                )
+              }
+            />
+            <ShowTypeSelector
+              defaultValue={
+                showTypeExclude
+                  ? currentFilters.excludeShowType
+                  : currentFilters.showType
+              }
+              isMulti
+              onChange={(value) => {
+                updateQueryParams(
+                  showTypeExclude ? 'excludeShowType' : 'showType',
                   value?.map((v) => v.value).join('|')
                 );
               }}
